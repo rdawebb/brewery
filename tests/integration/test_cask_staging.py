@@ -19,6 +19,7 @@ from brewery.core.errors import CellarError, ExtractionError, LinkError
 from brewery.core.fs_state import scan_installed
 from brewery.core.models import PackageKind
 from brewery.providers import cask_directives, caskroom
+from brewery.providers.cask import read_cask_opts
 from brewery.providers.caskroom import (
     ALT_NAMES,
     QUARANTINE,
@@ -560,6 +561,37 @@ class TestInstallArtifacts:
         assert temp.name.startswith("cask-foo-")
         assert not temp.exists()  # Removed once the install succeeds
         assert not (dirs["appdir"] / "Foo.app").stat().st_mode & 0o022
+
+    def test_library_artifacts_round_trip_through_cask_opts(
+        self, brew, tmp_path
+    ) -> None:
+        """Test a prefpane and screen saver go to `HOMEBREW_CASK_OPTS` dirs and back."""
+        panes, savers = tmp_path / "panes", tmp_path / "Screen Savers"
+        opts = read_cask_opts(f"--prefpanedir={panes} '--screen_saverdir={savers}'")
+        row = cask_row(
+            "foo",
+            version="1.0",
+            url="https://e.org/foo",
+            artifacts=[
+                {"prefpane": ["Foo.prefPane"]},
+                {"screen_saver": ["Foo.saver"]},
+            ],
+        )
+        (tmp_path / "x").write_text("")
+        files = {"Foo.prefPane/x": tmp_path / "x", "Foo.saver/x": tmp_path / "x"}
+        staged = stage(row, files, brew.caskroom)
+
+        install_artifacts(row, staged, brew.env, dirs=opts.dirs)
+
+        assert (panes / "Foo.prefPane" / "x").is_file()
+        assert (savers / "Foo.saver" / "x").is_file()
+        config = json.loads((staged.parent / ".metadata" / "config.json").read_text())
+        assert config["env"]["screen_saverdir"] == str(savers)
+
+        uninstall_cask("foo", brew.env)
+
+        assert not (panes / "Foo.prefPane").exists()
+        assert not (savers / "Foo.saver").exists()
 
     def test_uninstall_runs_steps_around_the_removal(
         self, brew, dirs, tmp_path

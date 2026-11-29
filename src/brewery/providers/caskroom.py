@@ -80,6 +80,15 @@ DEFAULT_DIRS: Mapping[str, Path] = {
     "appdir": Path("/Applications"),
     "fontdir": Path.home() / "Library" / "Fonts",
     "qlplugindir": Path.home() / "Library" / "QuickLook",
+    "colorpickerdir": Path.home() / "Library" / "ColorPickers",
+    "prefpanedir": Path.home() / "Library" / "PreferencePanes",
+    "dictionarydir": Path.home() / "Library" / "Dictionaries",
+    "servicedir": Path.home() / "Library" / "Services",
+    "input_methoddir": Path.home() / "Library" / "Input Methods",
+    "audio_unit_plugindir": Path.home() / "Library/Audio/Plug-Ins/Components",
+    "vst_plugindir": Path.home() / "Library/Audio/Plug-Ins/VST",
+    "vst3_plugindir": Path.home() / "Library/Audio/Plug-Ins/VST3",
+    "screen_saverdir": Path.home() / "Library" / "Screen Savers",
 }
 
 # Artifacts moved out of the Caskroom, and the dir a relative target lands in
@@ -88,6 +97,15 @@ _MOVED = {
     "suite": "appdir",
     "font": "fontdir",
     "qlplugin": "qlplugindir",
+    "colorpicker": "colorpickerdir",
+    "prefpane": "prefpanedir",
+    "dictionary": "dictionarydir",
+    "service": "servicedir",
+    "input_method": "input_methoddir",
+    "audio_unit_plugin": "audio_unit_plugindir",
+    "vst_plugin": "vst_plugindir",
+    "vst3_plugin": "vst3_plugindir",
+    "screen_saver": "screen_saverdir",
     "artifact": None,  # brew requires an absolute target
 }
 
@@ -322,13 +340,13 @@ def install_artifacts(
 ) -> str:
     """Move and link a staged cask's artifacts into place, as brew does.
 
-    Apps, suites, fonts, Quick Look plugins and generic artifacts are moved out,
-    leaving a symlink in the version dir that brew's uninstall moves them back
-    over; binaries, manpages and completions are symlinked into the prefix; a
-    `pkg` is run through `installer`, an `installer script` run, and pre- and
-    postflight steps run where they come; on failure, whatever was already moved
-    or linked is put back; what a pkg, script or step did stays, and so does the
-    steps' `{{temp}}` dir if anything is in it.
+    Apps, suites, ~/Library artifacts (fonts, plugins, prefpanes and the like) and
+    generic artifacts are moved out, leaving a symlink in the version dir that brew's
+    uninstall moves them back over; binaries, manpages and completions are symlinked
+    into the prefix; a `pkg` is run through `installer`, an `installer script` run,
+    and pre/postflight steps run where they come; on failure, whatever was already
+    moved or linked is put back; what a pkg, script or step did stays, and so does
+    the steps' `{{temp}}` dir if anything is in it.
 
     Args:
         row: The cask's catalog row.

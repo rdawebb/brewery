@@ -37,9 +37,9 @@ class TestClassify:
         ("artifacts", "reason"),
         [
             pytest.param(
-                [{"prefpane": ["Foo.prefPane"]}],
-                "`prefpane` artifact",
-                id="prefpane",
+                [{"app_image": ["Foo.AppImage"]}],
+                "`app_image` artifact",
+                id="app_image",
             ),
             pytest.param(
                 [{"app": ["Foo.app"]}, {"postflight_steps": None}],
