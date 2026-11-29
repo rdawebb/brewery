@@ -457,6 +457,30 @@ class TestUpgradeCasks:
         assert self._version(mock_env) == "2.0"
         assert signalled == []  # Only `on_upgrade` signals on upgrade
 
+    async def test_unmet_requirement_fails_without_brew(
+        self, repo, mock_brew, mock_env, foo, tmp_path
+    ) -> None:
+        """Test that a new version the host can't run fails at once, leaving the old."""
+        foo("1.0", zip_app(tmp_path, mock_env.bottle_cache, "v1"))
+        await install_packages(repo, ["foo"], kind=PackageKind.CASK)
+        repo.catalog.write_casks(
+            [
+                cask_dict(
+                    "foo",
+                    version="2.0",
+                    url="https://example.org/foo.zip",
+                    depends_on=orjson.dumps({"macos": {">=": ["99"]}}),
+                    artifacts=orjson.dumps([{"app": ["Foo.app"]}]),
+                )
+            ]
+        )
+
+        *_, failures = await upgrade_packages(repo, ["foo"])
+
+        assert failures == [("foo", "needs macOS >= 99")]
+        assert _provider_calls(mock_brew, "upgrade") == []
+        assert self._version(mock_env) == "1.0"
+
     @pytest.mark.parametrize("same_signer", [True, False])
     async def test_approval_carries_over_when_the_signer_is_the_same(
         self, repo, mock_env, foo, tmp_path, monkeypatch, same_signer

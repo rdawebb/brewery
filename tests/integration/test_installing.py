@@ -655,6 +655,39 @@ class TestInstallCasks:
         assert not (mock_env.caskroom / "foo").exists()
         assert not (appdir / "Foo.app").exists()
 
+    async def test_unmet_requirement_fails_without_brew(
+        self, repo, mock_brew, casks
+    ) -> None:
+        """Test that a cask needing another OS fails at once, as brew would refuse it."""
+        casks({"foo": ({"linux": "#<LinuxRequirement>"}, [{"app": ["Foo.app"]}])})
+
+        _, failures = await install_packages(repo, ["foo"], kind=PackageKind.CASK)
+
+        assert failures == [("foo", "needs Linux")]
+        assert _provider_calls(mock_brew, "install") == []
+
+    async def test_unmet_requirement_fails_its_dependents(
+        self, repo, mock_brew, casks
+    ) -> None:
+        """Test that a cask depending, at any depth, on one the host can't run fails too."""
+        casks(
+            {
+                "foo": ({"linux": "#<LinuxRequirement>"}, [{"app": ["Foo.app"]}]),
+                "bar": ({"cask": ["foo"]}, [{"app": ["Foo.app"]}]),
+                "baz": ({"cask": ["bar"]}, [{"app": ["Foo.app"]}]),
+            }
+        )
+
+        _, failures = await install_packages(repo, ["baz"], kind=PackageKind.CASK)
+
+        assert failures == [
+            (
+                "baz",
+                "depends on cask bar, which depends on cask foo, which needs Linux",
+            )
+        ]
+        assert _provider_calls(mock_brew, "install") == []
+
     async def test_cask_dependency_is_installed_first(
         self, repo, mock_brew, mock_env, casks, appdir
     ) -> None:

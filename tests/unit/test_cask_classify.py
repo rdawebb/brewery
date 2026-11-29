@@ -19,6 +19,7 @@ from brewery.providers.cask import (
     git_files,
     needs_sudo,
     read_cask_opts,
+    unmet_requirement,
     url_headers,
 )
 
@@ -94,12 +95,16 @@ class TestClassify:
                 id="wrong_arch",
             ),
             pytest.param({"formula": ["wget"]}, "", id="formula_dep"),
+            pytest.param({"linux": "#<LinuxRequirement>"}, "needs Linux", id="linux"),
         ],
     )
     def test_depends_on(self, depends_on, expected) -> None:
-        """Test that a cask this host can't run goes to brew, which refuses it."""
+        """Test that a requirement this host fails is reported, not sent to brew."""
         row = cask_row(artifacts=[{"app": ["Foo.app"]}], depends_on=depends_on)
-        assert classify(row, SEQUOIA) == expected
+        assert (unmet_requirement(row, SEQUOIA), classify(row, SEQUOIA)) == (
+            expected,
+            "",
+        )
 
     @pytest.mark.parametrize(
         ("fields", "reason"),

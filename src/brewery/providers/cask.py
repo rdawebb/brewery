@@ -181,10 +181,7 @@ def classify(row: CaskRow, plat: Platform | None) -> str:
     if reason := _artifact_reason(row.artifacts or [], ("uninstall",)):
         return reason
 
-    if reason := cask_steps.unsupported(row.artifacts or []):
-        return reason
-
-    return _check_depends(row.depends_on or {}, plat.macos_major, plat.arch)
+    return cask_steps.unsupported(row.artifacts or [])
 
 
 def url_headers(specs: dict[str, Any] | None) -> tuple[tuple[str, str], ...]:
@@ -411,34 +408,41 @@ def _artifact_reason(artifacts: list[Any], directives: tuple[str, ...]) -> str:
     return ""
 
 
-def _check_depends(depends_on: dict[str, Any], macos_major: int, arch: str) -> str:
-    """Hand casks this host can't run to brew, which refuses with its own message.
+def unmet_requirement(row: CaskRow, plat: Platform | None) -> str:
+    """The `depends_on` this macOS host fails, which brew would refuse as well.
 
     `formula` and `cask` dependencies are resolved by the installer.
 
     Args:
-        depends_on: The cask's decoded `depends_on`.
-        macos_major: The host's macOS major version.
-        arch: The host's arch token.
+        row: The cask's catalog row.
+        plat: The host platform, from `current_platform()`.
 
     Returns:
-        The reason, or an empty string if this host meets them.
+        The requirement, or an empty string if this host meets them or isn't macOS.
     """
+    if plat is None or plat.macos_major is None:
+        return ""  # `classify` sends it to brew
+
+    depends_on = row.depends_on or {}
+
+    if "linux" in depends_on:
+        return "needs Linux"
+
     for key in ("macos", "maximum_macos"):
         for op, versions in (depends_on.get(key) or {}).items():
             # The host is known only to its major version, so compare majors
             majors = [int(v.split(".")[0]) for v in versions]
             ok = (
-                macos_major in majors
+                plat.macos_major in majors
                 if op == "=="
-                else _COMPARE[op](macos_major, majors[0])
+                else _COMPARE[op](plat.macos_major, majors[0])
             )
 
             if not ok:
                 return f"needs macOS {op} {', '.join(versions)}"
 
     archs = {_ARCH_TYPES.get(a.get("type")) for a in depends_on.get("arch") or []}
-    if archs and arch not in archs:
+    if archs and plat.arch not in archs:
         return f"needs {'/'.join(sorted(a for a in archs if a))}"
 
     return ""

@@ -38,6 +38,7 @@ from brewery.providers.cask import (
     git_files,
     needs_sudo,
     read_cask_opts,
+    unmet_requirement,
     url_headers,
 )
 from brewery.providers.caskroom import (
@@ -82,7 +83,8 @@ async def install_casks(
     Casks already installed are skipped. A cask's `depends_on cask` is installed
     natively first, and its `depends_on formula` through the formula pipeline; a
     cask whose native install or dependencies fail goes to brew, which then installs
-    those dependencies; a cask another process has locked is left alone.
+    those dependencies; a cask another process has locked, or whose macOS or arch
+    requirement this host fails, is left alone.
 
     The formula pipeline runs alongside the casks, in the same display: only a cask
     needing a formula itself, or through a cask it depends on, waits for it.
@@ -100,8 +102,9 @@ async def install_casks(
             to the user; filled even when the run fails.
 
     Returns:
-        A (token, reason) note per cask left alone because it was locked, or
-        that brew failed to install, and per formula that didn't install.
+        A (token, reason) note per cask left alone because it was locked or the
+        host fails its requirements, or that brew failed to install, and per
+        formula that didn't install.
     """
     env = env or get_brewery_env()
     progress = progress or NULL_PROGRESS
@@ -134,7 +137,19 @@ async def install_casks(
     for token in requested:
         visit(token)
 
-    reasons = {t: _brew_reason(rows[t], opts, plat) for t in order}
+    # brew would refuse these too, and their dependents, so they fail rather than fall back
+    unmet: dict[str, str] = {}
+
+    for t in order:  # Dependencies first, so theirs are already in
+        if reason := unmet_requirement(rows[t], plat):
+            unmet[t] = reason
+
+        elif dep := next((d for d in _depends(rows[t], "cask") if d in unmet), None):
+            unmet[t] = f"depends on cask {dep}, which {unmet[dep]}"
+
+    notes.extend((t, unmet[t]) for t in requested if t in unmet)
+    reasons = {t: unmet.get(t) or _brew_reason(rows[t], opts, plat) for t in order}
+
     if any(needs_sudo(rows[t].artifacts) for t in order):
         await validate()  # Before any display, rather than mid-way through it
 
@@ -153,7 +168,8 @@ async def install_casks(
     done = set(installed)
 
     # A row per native cask, and per requested one falling back to brew
-    total = len({*native, *requested})
+    total = len({*native, *requested} - unmet.keys())
+
     async with _downloads(env, progress, total) as (downloader, fetches):
         formula_run = asyncio.create_task(
             _install_formulae(
@@ -176,6 +192,7 @@ async def install_casks(
         fetches.extend(downloads)
 
         installing = asyncio.Lock()  # One native install at a time, as upgrades
+        locked: set[str] = set()
 
         async def install(
             token: str, fetch: asyncio.Task, deps: list[asyncio.Task]
@@ -203,6 +220,7 @@ async def install_casks(
 
             except OperationInProgressError as exc:
                 _note_locked(token, exc, notes, progress)
+                locked.add(token)
                 return
 
             reasons[token] = reason
@@ -226,7 +244,8 @@ async def install_casks(
                 ]
                 settled[token] = tg.create_task(install(token, fetch, deps))
 
-        held = {t for t, _ in notes}
+        # brew would refuse the unmet ones, and race the peer holding a lock
+        skip = done | unmet.keys() | locked
         sem = asyncio.Semaphore(_BREW_CONCURRENCY)
         brewing: dict[str, asyncio.Task] = {}
 
@@ -259,7 +278,7 @@ async def install_casks(
         # A bug in one cancels the rest, rather than leaving brew calls hanging
         async with asyncio.TaskGroup() as tg:
             for token in requested:
-                if token not in done and token not in held:
+                if token not in skip:
                     brewing[token] = tg.create_task(via_brew(token))
 
         notes.extend((await formula_run).items())
@@ -774,7 +793,8 @@ async def upgrade_casks(
 
     The downloads overlap and the upgrades run one at a time, in the order the
     downloads finish; a cask whose native upgrade fails is restored as it was, and
-    falls back to brew; a cask another process has locked is left alone.
+    falls back to brew; a cask another process has locked, or whose new version's
+    macOS or arch requirement this host fails, is left alone.
 
     Args:
         names: Installed cask tokens to upgrade.
@@ -788,8 +808,8 @@ async def upgrade_casks(
             to the user; filled even when the run fails.
 
     Returns:
-        A (token, reason) note per cask left alone because it was locked, or
-        that brew failed to upgrade.
+        A (token, reason) note per cask left alone because it was locked or the
+        host fails its requirements, or that brew failed to upgrade.
     """
     env = env or get_brewery_env()
     progress = progress or NULL_PROGRESS
@@ -822,6 +842,12 @@ async def upgrade_casks(
             # Upgrade keeps the old config's `explicit` part, over the env's
             languages = [*config_languages(token_dir, ["explicit"]), *opts.languages]
             row = localise(row, [*languages, *system_languages()])
+
+        if unmet := unmet_requirement(row, plat):
+            notes.append((token, unmet))  # brew refuses it too
+            del reasons[token]
+            sudo.discard(token)
+            continue
 
         rows[token] = row
         if needs_sudo(row.artifacts):
