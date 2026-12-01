@@ -177,7 +177,9 @@ def classify(row: CaskRow, plat: Platform | None) -> str:
     if plat is None or plat.os != "macos" or plat.macos_major is None:
         return "native casks need macOS"
 
-    if row.container and row.container not in _NATIVE_CONTAINERS:
+    # `stage` unpacks a nested container itself, and tells the outer one by its magic
+    container = {k: v for k, v in (row.container or {}).items() if k != "nested"}
+    if container and container not in _NATIVE_CONTAINERS:
         return "`container` unpacking"
 
     if (row.url_specs or {}).keys() & _GIT_SPECS and not git_files(row):

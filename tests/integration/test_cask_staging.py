@@ -274,6 +274,117 @@ class TestStage:
         ]
 
 
+def _nested(nested: str):
+    """The `foo` cask row with a `nested` container.
+
+    Args:
+        nested: The inner container's path.
+
+    Returns:
+        The CaskRow.
+    """
+    return cask_row(
+        "foo",
+        version="1.0",
+        url="https://example.org/Foo-1.0.zip",
+        artifacts=ARTIFACTS,
+        container={"nested": nested},
+    )
+
+
+def _dmg(src: Path, dest: Path) -> Path:
+    """Make a dmg of `src`'s contents at `dest`, which hdiutil won't name itself.
+
+    Args:
+        src: The directory to image.
+        dest: The dmg's path.
+
+    Returns:
+        `dest`.
+    """
+    dmg = dest.with_name(f"{dest.name}.dmg")
+    subprocess.run(
+        ["hdiutil", "create", "-quiet", "-fs", "HFS+", "-srcfolder", str(src),
+         "-format", "UDZO", str(dmg)],
+        check=True,
+    )  # fmt: skip
+    return dmg.rename(dest)
+
+
+class TestStageNested:
+    """Tests for stage with a `nested` container."""
+
+    def test_zip_in_dmg_stages(self, brew, tmp_path, zipped) -> None:
+        """Test that a zip is unpacked from the dmg it ships in, leaving no temp dir."""
+        (tmp_path / "outer" / "Inner").mkdir(parents=True)
+        zipped.rename(tmp_path / "outer" / "Inner" / "Foo.zip")
+        download = _dmg(tmp_path / "outer", tmp_path / "download")
+
+        staged = stage(_nested("Inner/Foo.zip"), download, brew.caskroom)
+
+        assert sorted(p.name for p in staged.iterdir()) == ["Foo.app"]
+        assert (staged / "Foo.app" / "Contents" / "Current").is_symlink()
+        assert sorted(p.name for p in (brew.caskroom / "foo").iterdir()) == [
+            ".metadata",
+            "1.0",
+        ]
+
+    def test_dmg_in_zip_stages(self, brew, tmp_path) -> None:
+        """Test that a dmg is unpacked from the zip it ships in."""
+        src = tmp_path / "src"
+        _app(src)
+        (tmp_path / "outer").mkdir()
+        _dmg(src, tmp_path / "outer" / "Foo.dmg")
+        download = tmp_path / "download"
+        subprocess.run(
+            ["ditto", "-c", "-k", str(tmp_path / "outer"), str(download)], check=True
+        )
+
+        staged = stage(_nested("Foo.dmg"), download, brew.caskroom)
+
+        assert sorted(p.name for p in staged.iterdir()) == ["Foo.app"]
+
+    @pytest.mark.parametrize("nested", ["../Foo.zip", "abs", "link"])
+    def test_nested_path_outside_the_download_raises(
+        self, brew, tmp_path, zipped, nested
+    ) -> None:
+        """Test that an absolute, `..` or symlinked `nested` path stages nothing."""
+        (tmp_path / "outer").mkdir()
+        (tmp_path / "outer" / "link").symlink_to(zipped)
+        download = tmp_path / "download"
+        subprocess.run(
+            ["ditto", "-c", "-k", str(tmp_path / "outer"), str(download)], check=True
+        )
+
+        with pytest.raises(ExtractionError, match="outside"):
+            stage(
+                _nested(str(zipped) if nested == "abs" else nested),
+                download,
+                brew.caskroom,
+            )
+
+        assert list((brew.caskroom / "foo").iterdir()) == []
+
+    def test_gzipped_cpio_falls_back_to_brew(self, brew, tmp_path) -> None:
+        """Test that a nested `Archive.pax.gz`, which tarfile can't read, raises."""
+        src = tmp_path / "src"
+        _app(src)
+        cpio = subprocess.run(
+            ["ditto", "-c", str(src), "-"], capture_output=True, check=True
+        ).stdout
+        (tmp_path / "outer").mkdir()
+        (tmp_path / "outer" / "Archive.pax.gz").write_bytes(gzip.compress(cpio))
+        download = tmp_path / "download"
+        subprocess.run(
+            ["ditto", "-c", "-k", str(tmp_path / "outer"), str(download)], check=True
+        )
+
+        with pytest.raises(ExtractionError, match="Archive.pax.gz"):
+            stage(_nested("Archive.pax.gz"), download, brew.caskroom)
+
+        assert list((brew.caskroom / "foo").iterdir()) == []
+
+
 # In brew's install order, with the feed's sibling `target` hints, one of them wrong
 FULL = [
     {"uninstall": [{"quit": "org.example.foo"}]},

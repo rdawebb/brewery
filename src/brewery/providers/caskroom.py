@@ -223,6 +223,9 @@ def stage(
         elif row.container == {"type": "naked"}:
             clone_tree(download, scratch / name)
 
+        elif nested := (row.container or {}).get("nested"):
+            _unpack_nested(download, scratch, nested, name=name, tmp=token_dir)
+
         else:
             _unpack(download, scratch, name=name)
 
@@ -1650,6 +1653,37 @@ def _unpack(download: Path, dest: Path, *, name: str) -> None:
 
     else:
         clone_tree(download, dest / name)
+
+
+def _unpack_nested(
+    download: Path, dest: Path, nested: str, *, name: str, tmp: Path
+) -> None:
+    """Unpack `download` into a temp dir, then the container at `nested` into `dest`.
+
+    Args:
+        download: The downloaded outer container.
+        dest: The empty directory to unpack into.
+        nested: The inner container's path inside the outer one.
+        name: The filename a bare outer download is unpacked under.
+        tmp: The directory to make the temp dir in.
+
+    Raises:
+        ExtractionError: If either container can't be opened, or `nested` leaves
+            the outer one.
+    """
+    outer = Path(tempfile.mkdtemp(prefix=".nested-", dir=tmp))
+    try:
+        _unpack(download, outer, name=name)
+        inner = outer / nested
+        if not inner.resolve().is_relative_to(outer.resolve()):
+            raise ExtractionError(
+                f"nested {nested} is outside the download", archive=download
+            )
+
+        _unpack(inner, dest, name=inner.name)
+
+    finally:
+        shutil.rmtree(outer, ignore_errors=True)
 
 
 def _unpack_dmg(dmg: Path, dest: Path) -> None:

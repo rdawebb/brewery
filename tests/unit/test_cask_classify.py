@@ -112,14 +112,9 @@ class TestClassify:
         ("fields", "reason"),
         [
             pytest.param(
-                {"container": {"nested": "Foo.dmg"}},
+                {"container": {"nested": "Foo.dmg", "type": "rar"}},
                 "`container` unpacking",
-                id="nested",
-            ),
-            pytest.param(
-                {"container": {"nested": "Foo.tar.gz", "type": "zip"}},
-                "`container` unpacking",
-                id="nested_zip",
+                id="container",
             ),
             pytest.param(
                 {"url_specs": {"branch": "main", "only_path": "fonts"}},
@@ -162,10 +157,19 @@ class TestClassify:
         row = cask_row(artifacts=[{"app": ["Foo.app"]}], url_specs=specs)
         assert classify(row, SEQUOIA) == ""
 
-    @pytest.mark.parametrize("kind", ["naked", "dmg", "zip"])
-    def test_container_type_is_native(self, kind) -> None:
-        """Test that a container `stage` copies or sniffs keeps the cask native."""
-        row = cask_row(artifacts=[{"binary": ["p4"]}], container={"type": kind})
+    @pytest.mark.parametrize(
+        "container",
+        [
+            {"type": "naked"},
+            {"type": "dmg"},
+            {"type": "zip"},
+            {"nested": "Foo.dmg"},
+            {"nested": "Foo.tar.gz", "type": "zip"},
+        ],
+    )
+    def test_container_type_is_native(self, container) -> None:
+        """Test that a container `stage` copies, sniffs or unpacks keeps the cask native."""
+        row = cask_row(artifacts=[{"binary": ["p4"]}], container=container)
         assert classify(row, SEQUOIA) == ""
 
     def test_github_font_checkout_is_native(self) -> None:
