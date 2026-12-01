@@ -38,6 +38,7 @@ NATIVE_ARTIFACTS = frozenset(
         "vst_plugin",
         "vst3_plugin",
         "screen_saver",
+        "keyboard_layout",
         "artifact",
         "manpage",
         "pkg",
@@ -335,10 +336,11 @@ def needs_sudo(artifacts: Any, *, directives: tuple[str, ...] = ()) -> bool:
             `--zap`); empty for an install.
 
     Returns:
-        True for a `pkg`, an `installer script` run with sudo, or a pre- or
-        postflight step that always uses sudo, when installing;
-        for a `pkgutil`, or a `script` or `early_script` run with sudo, in one of
-        `directives`, or an `uninstall_*` step that always uses sudo, when removing.
+        True for a `keyboard_layout` either way; for a `pkg`, an `installer
+        script` run with sudo, or a pre/postflight step that always uses sudo,
+        when installing; for a `pkgutil`, or a `script` or `early_script` run
+        with sudo, in one of `directives`, or an `uninstall_*` step that always
+        uses sudo, when removing.
     """
 
     def sudo_script(value: Any) -> bool:
@@ -348,6 +350,9 @@ def needs_sudo(artifacts: Any, *, directives: tuple[str, ...] = ()) -> bool:
     for stanza in artifacts if isinstance(artifacts, list) else []:
         if not isinstance(stanza, dict):
             continue
+
+        if "keyboard_layout" in stanza:
+            return True  # `/Library/Keyboard Layouts` is root's, both ways
 
         if not directives and (
             "pkg" in stanza

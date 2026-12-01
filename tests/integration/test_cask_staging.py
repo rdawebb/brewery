@@ -593,6 +593,46 @@ class TestInstallArtifacts:
         assert not (panes / "Foo.prefPane").exists()
         assert not (savers / "Foo.saver").exists()
 
+    def test_keyboard_layout_clears_the_layout_cache_both_ways(
+        self, brew, tmp_path, monkeypatch
+    ) -> None:
+        """Test that installing and removing a layout delete each cache brew's glob names."""
+        caches = tmp_path / "Caches"
+        caches.mkdir()
+        for name in ("com.apple.IntlDataCache.le", "com.apple.IntlDataCache.le.kbdx"):
+            (caches / name).write_text("")
+        (caches / "com.apple.other").write_text("")
+        monkeypatch.setattr(caskroom, "_LAYOUT_CACHES", caches)
+        calls: list[tuple[str, ...]] = []
+        monkeypatch.setattr(caskroom, "run_sudo", lambda *a, **_: calls.append(a))
+        layouts = tmp_path / "Keyboard Layouts"
+        opts = read_cask_opts(f"'--keyboard_layoutdir={layouts}'")
+        row = cask_row(
+            "foo",
+            version="1.0",
+            url="https://e.org/foo",
+            artifacts=[{"keyboard_layout": ["Foo.bundle"]}],
+        )
+        (tmp_path / "x").write_text("")
+        staged = stage(row, {"Foo.bundle/x": tmp_path / "x"}, brew.caskroom)
+        rm = (
+            "/bin/rm",
+            "-f",
+            "--",
+            str(caches / "com.apple.IntlDataCache.le"),
+            str(caches / "com.apple.IntlDataCache.le.kbdx"),
+        )
+
+        install_artifacts(row, staged, brew.env, dirs=opts.dirs)
+
+        assert (layouts / "Foo.bundle" / "x").is_file()
+        assert calls == [rm]
+
+        uninstall_cask("foo", brew.env)
+
+        assert not (layouts / "Foo.bundle").exists()
+        assert calls == [rm, rm]
+
     def test_uninstall_runs_steps_around_the_removal(
         self, brew, dirs, tmp_path
     ) -> None:

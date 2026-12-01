@@ -89,7 +89,12 @@ DEFAULT_DIRS: Mapping[str, Path] = {
     "vst_plugindir": Path.home() / "Library/Audio/Plug-Ins/VST",
     "vst3_plugindir": Path.home() / "Library/Audio/Plug-Ins/VST3",
     "screen_saverdir": Path.home() / "Library" / "Screen Savers",
+    "keyboard_layoutdir": Path("/Library/Keyboard Layouts"),
 }
+
+# Where macOS caches the keyboard layout list; `/System/Library/Caches` is a
+# firmlink to the data volume, so it's writable by root even under SIP
+_LAYOUT_CACHES = Path("/System/Library/Caches")
 
 # Artifacts moved out of the Caskroom, and the dir a relative target lands in
 _MOVED = {
@@ -106,6 +111,7 @@ _MOVED = {
     "vst_plugin": "vst_plugindir",
     "vst3_plugin": "vst3_plugindir",
     "screen_saver": "screen_saverdir",
+    "keyboard_layout": "keyboard_layoutdir",
     "artifact": None,  # brew requires an absolute target
 }
 
@@ -454,6 +460,9 @@ def install_artifacts(
     if any(key == "qlplugin" for key, _, _ in done):
         subprocess.run(["qlmanage", "-r"], capture_output=True, check=False)
 
+    if any(key == "keyboard_layout" for key, _, _ in done):
+        _clear_layout_cache()
+
     config = {
         "default": {k: str(v) for k, v in DEFAULT_DIRS.items()},
         "env": {k: str(v) for k, v in overrides.items()}
@@ -554,8 +563,9 @@ def uninstall_cask(
                 force=force,
             )
 
-            reload = False
+            reload = layouts = False
             cellar = env.cellar.resolve()
+
             # Not tolerated even when forced: the receipt is the only record of an
             # artifact left behind
             for key, target in placed:
@@ -565,12 +575,16 @@ def uninstall_cask(
 
                     remove(target, sudo=True)
                     reload |= key == "qlplugin"
+                    layouts |= key == "keyboard_layout"
 
                 elif _cask_link(target, cellar):
                     target.unlink()
 
             if reload:
                 subprocess.run(["qlmanage", "-r"], capture_output=True, check=False)
+
+            if layouts:
+                _clear_layout_cache()
 
             for key in _AFTER_REMOVAL:
                 cask_steps.run_stage(artifacts, key, ctx, force=force)
@@ -1491,22 +1505,54 @@ def _link(source: Path, target: Path, cellar: Path, *, binary: bool) -> bool:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.unlink(missing_ok=True)  # brew's `ln -sfn` replaces a dangling link
     target.symlink_to(source)
+
     if binary and not os.access(source, os.X_OK):
         source.chmod(source.stat().st_mode | 0o111)
 
     return True
 
 
+def _clear_layout_cache() -> None:
+    """Delete macOS's keyboard layout caches, so the changed layouts are listed.
+
+    Best-effort, as the layouts are already in place.
+    """
+    if caches := sorted(_LAYOUT_CACHES.glob("com.apple.IntlDataCache.le*")):
+        try:
+            run_sudo("/bin/rm", "-f", "--", *map(str, caches))
+
+        except CellarError as exc:
+            log.warning(f"couldn't clear the keyboard layout cache: {exc}")
+
+
 def _relocate(source: Path, target: Path) -> None:
     """Rename `source` to `target`, copying with ditto across volumes.
+
+    Through sudo when either parent isn't writable, such as the root-owned
+    `/Library/Keyboard Layouts`.
 
     Args:
         source: The path to move.
         target: Its new path, which must not exist.
 
     Raises:
-        CellarError: If the move or cross-volume copy fails.
+        CellarError: If `target` exists, or the move or cross-volume copy fails.
     """
+    if os.path.lexists(target):
+        raise CellarError(f"can't move {source} to {target}: it exists", path=target)
+
+    if not all(os.access(p.parent, os.W_OK) for p in (source, target)):
+        try:
+            run_sudo("/bin/mv", "--", str(source), str(target))  # Copies across volumes
+
+        except CellarError:
+            # Whatever is at `target` is mv's partial copy
+            if os.path.lexists(target):
+                run_sudo("/bin/rm", "-rf", "--", str(target), check=False)
+            raise
+
+        return
+
     try:
         source.rename(target)
 
@@ -1518,7 +1564,7 @@ def _relocate(source: Path, target: Path) -> None:
             _run(["ditto", str(source), str(target)])
 
         except ExtractionError as exc:
-            # `target` didn't exist before, so whatever is there is ditto's partial copy
+            # Whatever is at `target` is ditto's partial copy
             shutil.rmtree(target, ignore_errors=True)
             target.unlink(missing_ok=True)  # The file or link rmtree can't remove
             raise CellarError(f"can't move {source} to {target}: {exc}") from exc
@@ -1583,6 +1629,7 @@ def _unpack_dmg(dmg: Path, dest: Path) -> None:
             ],
             stdin="qn\n",
         )  # fmt: skip
+
         mounts = [
             Path(e["mount-point"])
             for e in plistlib.loads(out.encode())["system-entities"]

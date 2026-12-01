@@ -48,3 +48,53 @@ def test_signer_reads_the_requirement_without_verifying(monkeypatch) -> None:
 
     assert signer == "identifier foo and anchor apple generic"
     assert calls == [["codesign", "-d", "-r-", "--", "/Applications/Foo.app"]]
+
+
+def test_relocate_moves_through_sudo_into_a_locked_dir(tmp_path, monkeypatch) -> None:
+    """Test that a move into a dir the user can't write, like `/Library/Keyboard
+    Layouts`, goes through `sudo mv`, and a move into a writable one doesn't."""
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(caskroom, "run_sudo", lambda *a, **_: calls.append(a))
+    source = tmp_path / "Foo.bundle"
+    source.mkdir()
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o555)
+
+    caskroom._relocate(source, locked / "Foo.bundle")
+    caskroom._relocate(source, tmp_path / "Bar.bundle")
+
+    assert calls == [("/bin/mv", "--", str(source), str(locked / "Foo.bundle"))]
+    assert (tmp_path / "Bar.bundle").is_dir()
+
+
+def test_relocate_clears_a_failed_sudo_moves_partial_copy(
+    tmp_path, monkeypatch
+) -> None:
+    """Test that a `sudo mv` that fails partway has its partial copy removed."""
+    calls: list[tuple[str, ...]] = []
+    target = tmp_path / "locked" / "Foo.bundle"
+
+    def fake_sudo(*args: str, **_) -> None:
+        calls.append(args)
+        if args[0] == "/bin/mv":
+            target.mkdir(parents=True)  # The partial copy
+            raise caskroom.CellarError("mv failed")
+
+    monkeypatch.setattr(caskroom, "run_sudo", fake_sudo)
+    monkeypatch.setattr(caskroom.os, "access", lambda *_: False)
+
+    with pytest.raises(caskroom.CellarError):
+        caskroom._relocate(tmp_path / "Foo.bundle", target)
+
+    assert calls[1] == ("/bin/rm", "-rf", "--", str(target))
+
+
+def test_relocate_refuses_an_existing_target(tmp_path) -> None:
+    """Test that a move onto an existing path fails rather than replacing it."""
+    (tmp_path / "a").write_text("a")
+    (tmp_path / "b").write_text("b")
+
+    with pytest.raises(caskroom.CellarError, match="it exists"):
+        caskroom._relocate(tmp_path / "a", tmp_path / "b")
+
+    assert (tmp_path / "b").read_text() == "b"

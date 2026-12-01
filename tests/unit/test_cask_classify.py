@@ -554,6 +554,12 @@ class TestNeedsSudo:
         artifacts = [{"uninstall": [{key: {"executable": "x", "sudo": sudo}}]}]
         assert needs_sudo(artifacts, directives=("uninstall",)) is expected
 
+    @pytest.mark.parametrize("directives", [(), ("uninstall",)])
+    def test_keyboard_layout_needs_sudo_both_ways(self, directives) -> None:
+        """Test that a keyboard layout needs sudo to install and to remove."""
+        artifacts = [{"keyboard_layout": ["Foo.bundle"]}]
+        assert needs_sudo(artifacts, directives=directives) is True
+
     @pytest.mark.parametrize(
         ("key", "expected"),
         [("uninstall_preflight_steps", True), ("postflight_steps", False)],
