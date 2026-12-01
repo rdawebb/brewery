@@ -7,8 +7,9 @@ import sys
 from pathlib import Path
 
 import pytest
+from _layout import Brew
 
-from brewery.core.errors import LinkError
+from brewery.core.errors import CellarError, LinkError
 from brewery.providers import caskroom
 from brewery.providers.caskroom import _move_out
 
@@ -98,3 +99,32 @@ def test_relocate_refuses_an_existing_target(tmp_path) -> None:
         caskroom._relocate(tmp_path / "a", tmp_path / "b")
 
     assert (tmp_path / "b").read_text() == "b"
+
+
+def test_write_script_writes_an_executable_with_placeholders(tmp_path) -> None:
+    """Test that a `generated_script` is written into the version dir, mode 0755,
+    with its content's placeholders expanded."""
+    env = Brew(tmp_path / "brew").env
+    spec = {"content": "#!/bin/sh\nls '$APPDIR'\n"}
+
+    caskroom._write_script(tmp_path, "sub/run.sh", spec, env, {"appdir": Path("/A")})
+
+    script = tmp_path / "sub" / "run.sh"
+    assert script.read_text() == "#!/bin/sh\nls '/A'\n"
+    assert script.stat().st_mode & 0o777 == 0o755
+
+
+@pytest.mark.parametrize("name", ["/tmp/run.sh", "../run.sh", "out/run.sh"])
+def test_write_script_refuses_a_path_outside_the_version_dir(tmp_path, name) -> None:
+    """Test that an absolute, `..` or through-a-symlink path raises, writing nothing."""
+    staged = tmp_path / "1.0"
+    staged.mkdir()
+    (staged / "out").symlink_to(tmp_path)
+    env = Brew(tmp_path / "brew").env
+
+    with pytest.raises(CellarError, match="outside"):
+        caskroom._write_script(
+            staged, name, {"content": "x"}, env, {"appdir": tmp_path}
+        )
+
+    assert not (tmp_path / "run.sh").exists()

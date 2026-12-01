@@ -417,6 +417,10 @@ def install_artifacts(
                         )
                         continue
 
+                    if key == "generated_script":  # Left in the version dir
+                        _write_script(staged, args[0], args[1], env, dirs)
+                        continue
+
                     if key not in _MOVED and key not in _LINKED:
                         continue  # `uninstall`, `zap` and the feed's own `target` hint
 
@@ -1268,6 +1272,41 @@ def _write_wrapper(
     path.parent.mkdir(exist_ok=True)
     path.write_text(script)
     path.chmod(0o555)
+
+
+def _write_script(
+    staged: Path,
+    name: str,
+    spec: Mapping[str, Any],
+    env: BreweryENV,
+    dirs: Mapping[str, Path],
+) -> None:
+    """Write a `generated_script`'s content into the version dir, executable.
+
+    Args:
+        staged: The version dir.
+        name: The script's path, relative to `staged`.
+        spec: The stanza's options, with `content`.
+        env: The Homebrew layout.
+        dirs: The dirs moved artifacts go to, for the content's placeholders.
+
+    Raises:
+        CellarError: If the path leaves `staged`, as an absolute or `..` path or
+            through a symlink.
+    """
+    path, parts = staged / name, Path(name).parts
+    if (
+        Path(name).is_absolute()
+        or ".." in parts
+        or any(
+            staged.joinpath(*parts[:i]).is_symlink() for i in range(1, len(parts) + 1)
+        )
+    ):
+        raise CellarError(f"generated_script {name} is outside {staged}", path=path)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_expand(spec["content"], env, dirs))
+    path.chmod(0o755)
 
 
 def _install_pkg(path: Path, options: Mapping[str, Any]) -> None:

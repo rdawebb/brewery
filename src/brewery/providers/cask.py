@@ -40,6 +40,7 @@ NATIVE_ARTIFACTS = frozenset(
         "screen_saver",
         "keyboard_layout",
         "artifact",
+        "generated_script",
         "manpage",
         "pkg",
         "installer",

@@ -944,6 +944,39 @@ class TestInstallerScripts:
         assert not marker.exists()
         assert not (brew.prefix / "extra").exists()
 
+    def test_generated_script_is_written_before_the_installer_runs_it(
+        self, brew, scripts
+    ) -> None:
+        """Test that a `generated_script`, as libreoffice's language packs use, is in
+        the version dir by the time the `installer script` after it runs."""
+        row = cask_row(
+            "foo",
+            url="https://e.org/foo",
+            artifacts=[
+                {
+                    "generated_script": [
+                        "gen.sh",
+                        {"content": '#!/bin/sh\necho gen > "$1"\n'},
+                    ]
+                },
+                {
+                    "installer": [
+                        {
+                            "script": {
+                                "executable": "gen.sh",
+                                "args": ["$HOMEBREW_PREFIX/m"],
+                            }
+                        }
+                    ]
+                },
+            ],
+        )
+        staged = stage(row, {"setup.sh": scripts["setup.sh"]}, brew.caskroom)
+
+        install_artifacts(row, staged, brew.env)
+
+        assert (brew.prefix / "m").read_text() == "gen\n"
+
     def test_manual_installer_is_left_to_the_user(self, brew, tmp_path) -> None:
         """Test that a manual installer is staged and how to open it returned."""
         (tmp_path / "x").write_text("")
