@@ -51,6 +51,7 @@ from brewery.providers.cask_directives import (
     reopen,
     run_directives,
     run_script,
+    script_env,
     undeletable,
 )
 from brewery.providers.cellar import clone_tree
@@ -123,6 +124,7 @@ _LINKED = {
     "bash_completion": "etc/bash_completion.d",
     "zsh_completion": "share/zsh/site-functions",
     "fish_completion": "share/fish/vendor_completions.d",
+    "pwsh_completion": "share/pwsh/completions",
 }
 
 # Where brew writes a `command_wrapper`'s script, under the staged dir
@@ -424,6 +426,13 @@ def install_artifacts(
                         _write_script(staged, args[0], args[1], env, dirs)
                         continue
 
+                    if key == "generate_completions_from_executable":
+                        for path in _generate_completions(
+                            row.token, args, staged, env, dirs
+                        ):
+                            done.append((key, path, path))  # Unlinked on rollback
+                        continue
+
                     if key not in _MOVED and key not in _LINKED:
                         continue  # `uninstall`, `zap` and the feed's own `target` hint
 
@@ -541,6 +550,19 @@ def uninstall_cask(
         if key in _MOVED or key in _LINKED
     ]
 
+    # Written, not linked: a symlink there is something else's
+    placed += [
+        ("generate_completions_from_executable", path)
+        for stanza in artifacts
+        for path in _completion_paths(
+            token,
+            stanza.get("generate_completions_from_executable") or [],
+            token_dir / version,
+            env,
+            dirs,
+        ).values()
+    ]
+
     apps = [target for key, target in placed if key == "app"]
     staged = _sources(_installed_specs(token_dir, version), token_dir / version)
     try:
@@ -583,6 +605,10 @@ def uninstall_cask(
                     remove(target, sudo=True)
                     reload |= key == "qlplugin"
                     layouts |= key == "keyboard_layout"
+
+                elif key == "generate_completions_from_executable":
+                    if not target.is_symlink():  # Install skipped it
+                        target.unlink(missing_ok=True)
 
                 elif _cask_link(target, cellar):
                     target.unlink()
@@ -1148,6 +1174,11 @@ def _locate(
     elif key == "fish_completion" and not name.endswith(".fish"):
         name = f"{Path(name).stem}.fish"
 
+    elif key == "pwsh_completion" and not (
+        name.startswith("_") and name.endswith(".ps1")
+    ):
+        name = f"_{Path(name).stem}.ps1"
+
     target = Path(name).expanduser()
     if target.is_absolute():
         return source, target
@@ -1275,6 +1306,145 @@ def _write_wrapper(
     path.parent.mkdir(exist_ok=True)
     path.write_text(script)
     path.chmod(0o555)
+
+
+def _completion_paths(
+    token: str,
+    args: Sequence[Any],
+    staged: Path,
+    env: BreweryENV,
+    dirs: Mapping[str, Path],
+) -> dict[str, Path]:
+    """Where a `generate_completions_from_executable` stanza writes each shell's script.
+
+    Args:
+        token: The cask's token, the base name if the executable has none.
+        args: The stanza's value: the command, then its options; empty for none.
+        staged: The version dir.
+        env: The Homebrew layout.
+        dirs: The dirs moved artifacts go to.
+
+    Returns:
+        Each shell's target.
+    """
+    if not args:
+        return {}
+
+    opts = args[-1] if isinstance(args[-1], dict) else {}
+    fmt = opts.get("shell_parameter_format")
+    shells = opts.get("shells") or [
+        "bash",
+        "zsh",
+        "fish",
+        *(["pwsh"] if fmt in ("cobra", "typer") else []),
+    ]
+    base = opts.get("base_name") or Path(_expand(args[0], env, dirs)).name or token
+
+    return {
+        shell: _locate(f"{shell}_completion", [base], staged, env, dirs)[1]
+        for shell in shells
+    }
+
+
+def _generate_completions(
+    token: str,
+    args: Sequence[Any],
+    staged: Path,
+    env: BreweryENV,
+    dirs: Mapping[str, Path],
+) -> list[Path]:
+    """Run a `generate_completions_from_executable` command for each shell, writing its output.
+
+    A command that fails is logged and skipped, as brew does.
+
+    Args:
+        token: The cask's token.
+        args: The stanza's value: the command, then its options.
+        staged: The version dir, which a relative executable is in.
+        env: The Homebrew layout.
+        dirs: The dirs moved artifacts go to, for the command's placeholders.
+
+    Returns:
+        The scripts written.
+    """
+    opts = args[-1] if isinstance(args[-1], dict) else {}
+    fmt = opts.get("shell_parameter_format")
+    cmd = _expand_all([a for a in args if not isinstance(a, dict)], env, dirs)
+    path = Path(cmd[0]).expanduser()
+    executable = path if path.is_absolute() else staged / path
+
+    if executable.exists():
+        if not os.access(executable, os.X_OK):
+            executable.chmod(executable.stat().st_mode | 0o111)
+        cmd[0] = str(executable)  # Otherwise left for `PATH`
+
+    written = []
+    for shell, target in _completion_paths(token, args, staged, env, dirs).items():
+        if target.is_symlink():  # A formula's or another cask's: not written through
+            log.warning(f"{target} is a link from something else; skipping")
+            continue
+
+        extra = {"SHELL": shell}
+        param = _shell_parameter(fmt, shell, cmd[0], extra)
+
+        try:
+            out = subprocess.run(
+                [*cmd, *param],
+                env=script_env(env.prefix) | extra,
+                capture_output=True,
+                check=True,
+            ).stdout
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(out)
+
+        except (OSError, subprocess.CalledProcessError) as exc:
+            log.warning(f"failed to generate {shell} completions from {cmd[0]}: {exc}")
+            continue
+
+        written.append(target)
+
+    return written
+
+
+def _shell_parameter(
+    fmt: str | None, shell: str, executable: str, env: dict[str, str]
+) -> list[str]:
+    """Shell-specific arguments to generate completions from an executable.
+
+    Args:
+        fmt: The stanza's `shell_parameter_format`.
+        shell: `bash`, `zsh`, `fish` or `pwsh`.
+        executable: The command's executable, which `click` names its variable after.
+        env: The command's extra env, which some formats add to.
+
+    Returns:
+        The arguments to append to the command.
+    """
+    param = "powershell" if shell == "pwsh" else shell  # As cobra and clap take it
+
+    match fmt:
+        case None:
+            return [param]
+        case "arg":
+            return [f"--shell={param}"]
+        case "clap":
+            env["COMPLETE"] = param
+        case "click":
+            prog = Path(executable).name.upper().replace("-", "_")
+            env[f"_{prog}_COMPLETE"] = f"{param}_source"
+        case "cobra":
+            return ["completion", param]
+        case "flag":
+            return [f"--{param}"]
+        case "typer":
+            env["_TYPER_COMPLETE_TEST_DISABLE_SHELL_DETECTION"] = "1"
+            return ["--show-completion", param]
+        case "none":
+            pass
+        case _:  # A literal prefix, which takes the shell's own name
+            return [f"{fmt}{shell}"]
+
+    return []
 
 
 def _write_script(

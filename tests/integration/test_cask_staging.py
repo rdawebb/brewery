@@ -1126,3 +1126,120 @@ class TestInstallerScripts:
             upgrade_cask(_scripted("2.0"), bad, brew.env)
 
         assert (brew.prefix / "marker").read_text() == "ran\n"
+
+
+class TestGeneratedCompletions:
+    """Tests for `generate_completions_from_executable`."""
+
+    @pytest.fixture
+    def cli(self, tmp_path) -> dict[str, Path]:
+        """A non-executable CLI that prints its args and env, failing if `LEAK` gets
+        through or for zsh with `HOMEBREW_FAIL`.
+
+        Args:
+            tmp_path: The pytest tmp_path fixture.
+
+        Returns:
+            The download mapping.
+        """
+        cli = tmp_path / "foo-cli"
+        cli.write_text(
+            '#!/bin/sh\n[ -n "$LEAK" ] && exit 1\n'
+            '[ "$SHELL" = zsh ] && [ -n "$HOMEBREW_FAIL" ] && exit 1\n'
+            'echo "$@|$SHELL|$_FOO_CLI_COMPLETE"\n'
+        )
+        return {"bin/foo-cli": cli}
+
+    @staticmethod
+    def _row(*args):
+        return cask_row(
+            "foo",
+            version="1.0",
+            url="https://e.org/foo",
+            artifacts=[
+                {"generate_completions_from_executable": ["bin/foo-cli", *args]}
+            ],
+        )
+
+    @pytest.mark.parametrize(
+        ("args", "path", "out"),
+        [
+            (
+                ["completion", {"shell_parameter_format": "none", "shells": ["bash"]}],
+                "etc/bash_completion.d/foo-cli",
+                "completion|bash|",
+            ),
+            (
+                [{"shell_parameter_format": "cobra", "shells": None}],
+                "share/pwsh/completions/_foo-cli.ps1",
+                "completion powershell|pwsh|",
+            ),
+            (
+                [{"shell_parameter_format": "click", "shells": ["fish"]}],
+                "share/fish/vendor_completions.d/foo-cli.fish",
+                "|fish|fish_source",
+            ),
+            (
+                [
+                    {
+                        "base_name": "foo",
+                        "shell_parameter_format": "--autocomplete=init:",
+                        "shells": ["zsh", "pwsh"],
+                    }
+                ],
+                "share/pwsh/completions/_foo.ps1",
+                "--autocomplete=init:pwsh|pwsh|",
+            ),
+        ],
+        ids=["none", "cobra", "click", "literal"],
+    )
+    def test_writes_each_format(self, brew, cli, monkeypatch, args, path, out) -> None:
+        """Test brew's shell parameter per format, `SHELL`, the target's name, and
+        that the command gets brew's filtered env."""
+        monkeypatch.setenv("LEAK", "1")
+        row = self._row(*args)
+
+        install_artifacts(row, stage(row, cli, brew.caskroom), brew.env)
+
+        assert (brew.prefix / path).read_text() == f"{out}\n"
+
+    def test_failed_shell_is_skipped_and_uninstall_removes_the_rest(
+        self, brew, cli, monkeypatch
+    ) -> None:
+        """Test that a shell whose command fails is skipped, the install carrying on,
+        and that uninstall removes what was written from the receipt."""
+        monkeypatch.setenv("HOMEBREW_FAIL", "1")
+        row = self._row({"shell_parameter_format": "cobra", "shells": None})
+        install_artifacts(row, stage(row, cli, brew.caskroom), brew.env)
+        paths = [
+            brew.prefix / p
+            for p in (
+                "etc/bash_completion.d/foo-cli",
+                "share/fish/vendor_completions.d/foo-cli.fish",
+                "share/pwsh/completions/_foo-cli.ps1",
+            )
+        ]
+
+        assert all(p.is_file() for p in paths)
+        assert not (brew.prefix / "share/zsh/site-functions/_foo-cli").exists()
+
+        uninstall_cask("foo", brew.env)
+
+        assert not any(p.exists() for p in paths)
+
+    def test_formula_link_is_left_alone(self, brew, cli) -> None:
+        """Test that a formula's link at the target is neither written through on
+        install nor removed on uninstall."""
+        keg = brew.cellar / "foo-cli" / "1.0" / "foo-cli.bash"
+        keg.parent.mkdir(parents=True)
+        keg.write_text("formula\n")
+        link = brew.prefix / "etc/bash_completion.d/foo-cli"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(keg)
+        row = self._row({"shell_parameter_format": "none", "shells": ["bash"]})
+
+        install_artifacts(row, stage(row, cli, brew.caskroom), brew.env)
+        uninstall_cask("foo", brew.env)
+
+        assert link.resolve() == keg.resolve()
+        assert keg.read_text() == "formula\n"

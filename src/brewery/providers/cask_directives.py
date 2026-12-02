@@ -299,6 +299,25 @@ def _run(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, capture_output=True, text=True, check=False)
 
 
+def script_env(prefix: Path) -> dict[str, str]:
+    """Brew's filtered environment, which a cask's commands run in.
+
+    Args:
+        prefix: The Homebrew prefix, whose `bin` and `sbin` lead PATH.
+
+    Returns:
+        The allowed and `HOMEBREW_*` variables brewery has, with brew's PATH.
+    """
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if v and (k in _SCRIPT_ENV or k.startswith("HOMEBREW_"))
+    }
+    env["PATH"] = f"{prefix}/bin:{prefix}/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+    return env
+
+
 def run_script(
     spec: Any, staged: Path, prefix: Path, *, extra_env: Mapping[str, str] | None = None
 ) -> None:
@@ -324,13 +343,7 @@ def run_script(
     if not isinstance(given, str) or not given:
         raise CellarError("script has no executable")
 
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if v and (k in _SCRIPT_ENV or k.startswith("HOMEBREW_"))
-    }
-    env["PATH"] = f"{prefix}/bin:{prefix}/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
-    env.update(extra_env or {})
+    env = script_env(prefix) | dict(extra_env or {})
 
     exe = staged / os.path.expanduser(given)  # An absolute path replaces `staged`
     if exe.exists():

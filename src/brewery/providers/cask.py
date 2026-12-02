@@ -41,6 +41,7 @@ NATIVE_ARTIFACTS = frozenset(
         "keyboard_layout",
         "artifact",
         "generated_script",
+        "generate_completions_from_executable",
         "manpage",
         "pkg",
         "installer",

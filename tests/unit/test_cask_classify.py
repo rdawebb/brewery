@@ -58,10 +58,11 @@ class TestClassify:
         assert classify(cask_row(artifacts=artifacts), SEQUOIA) == reason
 
     def test_installer_and_scripts_are_native(self) -> None:
-        """Test that a `generated_script`, `installer` and the `uninstall` scripts keep
-        the cask native."""
+        """Test that a `generated_script`, generated completions, `installer` and the
+        `uninstall` scripts keep the cask native."""
         artifacts = [
             {"generated_script": ["install.sh", {"content": "#!/bin/sh\n"}]},
+            {"generate_completions_from_executable": ["foo", {"shells": ["bash"]}]},
             {"installer": [{"script": {"executable": "install.sh"}}]},
             {"uninstall": [{"early_script": "a"}, {"script": {"executable": "b"}}]},
         ]
