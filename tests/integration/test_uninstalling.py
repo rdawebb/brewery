@@ -297,8 +297,8 @@ class TestUninstallCasks:
     async def test_zap_brewery_cant_run_goes_to_brew(
         self, repo, mock_brew, install, tmp_path
     ) -> None:
-        """Test that a `zap` with a `kext` hands the whole --zap to brew."""
-        await install({"zap": [{"kext": "org.example.foo", "trash": "~/x"}]})
+        """Test that a `zap` with an unknown directive hands the whole --zap to brew."""
+        await install({"zap": [{"bogus": "org.example.foo", "trash": "~/x"}]})
 
         await uninstall_packages(repo, ["foo"], kind=PackageKind.CASK, zap=True)
 

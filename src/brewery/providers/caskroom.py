@@ -43,6 +43,7 @@ from brewery.core.errors import (
     LinkError,
     UninstallStoppedError,
 )
+from brewery.core.host import current_platform
 from brewery.core.logging import BreweryLogger, get_logger
 from brewery.core.sudo import run_sudo
 from brewery.providers import cask_steps
@@ -129,6 +130,15 @@ _LINKED = {
 
 # Where brew writes a `command_wrapper`'s script, under the staged dir
 _WRAPPERS = ".homebrew-command-wrappers"
+
+# brew's `kext` caveat, which it adds for a cask that uninstalls one, from Sonoma
+_KEXT_CAVEAT = (
+    "requires a kernel extension to work.\n"
+    "If the installation fails, retry after you enable it in:\n"
+    "  System Settings → Privacy & Security\n\n"
+    "For more information, refer to vendor documentation or this Apple Technical"
+    " Note:\n  https://developer.apple.com/library/content/technotes/tn2459/_index.html"
+)
 
 # Uninstall directives that can remove what a pkg or installer script installed
 _REMOVES_INSTALLED = ("pkgutil", "script", "early_script")
@@ -373,8 +383,8 @@ def install_artifacts(
             version's uninstall and cleans up; a new one if None.
 
     Returns:
-        How to run an `installer manual`'s installer, which is left to the user;
-        empty if none.
+        How to run an `installer manual`'s installer, which is left to the user,
+        and brew's `kext` caveat; empty if neither.
 
     Raises:
         LinkError: If a target is already taken.
@@ -478,6 +488,18 @@ def install_artifacts(
 
     if any(key == "keyboard_layout" for key, _, _ in done):
         _clear_layout_cache()
+
+    if (
+        (plat := current_platform())
+        and (plat.macos_major or 0) >= 14
+        and any(
+            isinstance(d, dict) and "kext" in d
+            for stanza in row.artifacts or []
+            for key in ("uninstall", "zap")
+            for d in stanza.get(key) or []
+        )
+    ):
+        notes.append(_KEXT_CAVEAT)
 
     config = {
         "default": {k: str(v) for k, v in DEFAULT_DIRS.items()},

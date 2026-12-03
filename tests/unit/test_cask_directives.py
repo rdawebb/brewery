@@ -263,6 +263,40 @@ class TestPkgutil:
         assert sudo_calls == []
 
 
+@pytest.mark.parametrize(
+    ("listing", "unloaded"),
+    [(b"", False), (b"\n", False), (b"  166    0 0x1 0x2 0x3 com.example.foo\n", True)],
+)
+def test_kext_unloads_if_loaded_then_removes_its_bundles(
+    tmp_path, monkeypatch, listing: bytes, unloaded: bool
+) -> None:
+    """Test that a kext is unloaded only when kextstat lists it, and every bundle
+    kextfind finds is removed."""
+    found = [tmp_path / "A.kext", tmp_path / "B.kext"]
+    for kext in found:
+        (kext / "Contents").mkdir(parents=True)
+
+    out = {
+        "/usr/sbin/kextstat": listing,
+        "/usr/sbin/kextfind": b"".join(os.fsencode(k) + b"\n" for k in found),
+    }
+    calls: list[tuple[str, ...]] = []
+
+    def run_sudo(*args: str, stdin: bytes = b"", check: bool = True):
+        calls.append(args)
+        if args[0] == "/usr/bin/xargs":
+            _RUN(args, input=stdin, check=True)
+        return subprocess.CompletedProcess(args, 0, out.get(args[0], b""), b"")
+
+    monkeypatch.setattr(directives, "run_sudo", run_sudo)
+    monkeypatch.setattr(directives.time, "sleep", lambda _: None)
+
+    directives._kext(["com.example.foo"])
+
+    assert (("/sbin/kextunload", "-b", "com.example.foo") in calls) is unloaded
+    assert not any(k.exists() for k in found)
+
+
 def test_delete_retries_what_the_user_cant_with_sudo(
     home, monkeypatch, sudo_calls
 ) -> None:

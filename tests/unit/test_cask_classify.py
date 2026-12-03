@@ -47,9 +47,9 @@ class TestClassify:
                 id="malformed_postflight_steps",
             ),
             pytest.param(
-                [{"app": ["Foo.app"]}, {"uninstall": [{"quit": "a"}, {"kext": "b"}]}],
-                "`uninstall kext`",
-                id="uninstall_kext",
+                [{"app": ["Foo.app"]}, {"uninstall": [{"quit": "a"}, {"bogus": "b"}]}],
+                "`uninstall bogus`",
+                id="unknown_uninstall_directive",
             ),
         ],
     )
@@ -59,13 +59,19 @@ class TestClassify:
 
     def test_installer_and_scripts_are_native(self) -> None:
         """Test that a `generated_script`, generated and pwsh completions, `installer`
-        and the `uninstall` scripts keep the cask native."""
+        the `uninstall` scripts and a `kext` keep the cask native."""
         artifacts = [
             {"generated_script": ["install.sh", {"content": "#!/bin/sh\n"}]},
             {"generate_completions_from_executable": ["foo", {"shells": ["bash"]}]},
             {"pwsh_completion": ["foo.ps1"]},
             {"installer": [{"script": {"executable": "install.sh"}}]},
-            {"uninstall": [{"early_script": "a"}, {"script": {"executable": "b"}}]},
+            {
+                "uninstall": [
+                    {"early_script": "a"},
+                    {"script": {"executable": "b"}},
+                    {"kext": "com.example.foo"},
+                ]
+            },
         ]
         assert classify(cask_row(artifacts=artifacts), SEQUOIA) == ""
 
@@ -437,7 +443,7 @@ class TestClassifyUninstall:
     ARTIFACTS = (
         {"uninstall": [{"quit": "org.example.foo", "delete": "/tmp/foo"}]},
         {"app": ["Foo.app"]},
-        {"zap": [{"trash": "~/foo", "kext": "org.example.foo"}]},
+        {"zap": [{"trash": "~/foo", "bogus": "org.example.foo"}]},
     )
 
     @pytest.mark.parametrize(
@@ -447,7 +453,7 @@ class TestClassifyUninstall:
             pytest.param(
                 {"uninstall_artifacts": [*ARTIFACTS]},
                 True,
-                "`zap kext`",
+                "`zap bogus`",
                 id="zap_brew",
             ),
             pytest.param(
@@ -561,6 +567,15 @@ class TestNeedsSudo:
         """Test that an uninstall script needs sudo only when it says so."""
         artifacts = [{"uninstall": [{key: {"executable": "x", "sudo": sudo}}]}]
         assert needs_sudo(artifacts, directives=("uninstall",)) is expected
+
+    @pytest.mark.parametrize(
+        ("directives", "expected"),
+        [((), False), (("uninstall",), False), (("uninstall", "zap"), True)],
+    )
+    def test_kext_needs_sudo_when_its_stanza_runs(self, directives, expected) -> None:
+        """Test that a `kext` needs sudo only when a removal runs its stanza."""
+        artifacts = [{"zap": [{"kext": "com.example.foo"}]}]
+        assert needs_sudo(artifacts, directives=directives) is expected
 
     @pytest.mark.parametrize("directives", [(), ("uninstall",)])
     def test_keyboard_layout_needs_sudo_both_ways(self, directives) -> None:

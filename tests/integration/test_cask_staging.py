@@ -17,6 +17,7 @@ from _tar import make_tar
 
 from brewery.core.errors import CellarError, ExtractionError, LinkError
 from brewery.core.fs_state import scan_installed
+from brewery.core.host import Platform
 from brewery.core.models import PackageKind
 from brewery.providers import cask_directives, caskroom
 from brewery.providers.cask import read_cask_opts
@@ -1105,6 +1106,27 @@ class TestInstallerScripts:
 
         assert note.startswith("only provides a manual installer.")
         assert note.endswith(f"\n  open {staged / 'Setup.app'}")
+
+    @pytest.mark.parametrize(("major", "caveat"), [(13, False), (14, True)])
+    def test_kext_caveat_from_sonoma(
+        self, brew, tmp_path, monkeypatch, major, caveat
+    ) -> None:
+        """Test that a cask uninstalling a kext gets brew's caveat from Sonoma."""
+        (tmp_path / "x").write_text("")
+        row = cask_row(
+            "foo",
+            version="1.0",
+            url="https://e.org/foo",
+            artifacts=[{"uninstall": [{"kext": "com.example.foo"}]}],
+        )
+        staged = stage(row, {"x": tmp_path / "x"}, brew.caskroom)
+        monkeypatch.setattr(
+            caskroom, "current_platform", lambda: Platform("arm64", "macos", major)
+        )
+
+        note = install_artifacts(row, staged, brew.env)
+
+        assert note.startswith("requires a kernel extension") is caveat
 
     def test_failed_upgrade_reruns_the_old_installer(
         self, brew, tmp_path, scripts

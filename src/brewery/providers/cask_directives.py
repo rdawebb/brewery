@@ -42,6 +42,7 @@ _ORDER = (
     "quit",
     "signal",
     "login_item",
+    "kext",
     "script",
     "pkgutil",
     "delete",
@@ -828,6 +829,29 @@ def _remove_pkg(pkg_id: str) -> None:
     run_sudo("/usr/sbin/pkgutil", "--forget", pkg_id)
 
 
+def _kext(bundle_ids: list[str]) -> None:
+    """Unload each kernel extension that's loaded, then remove its bundles.
+
+    Args:
+        bundle_ids: The kexts' bundle ids; a path among them is passed on as one.
+
+    Raises:
+        CellarError: If a kext can't be listed, unloaded or removed.
+    """
+    for bundle_id in bundle_ids:
+        if len(run_sudo("/usr/sbin/kextstat", "-l", "-b", bundle_id).stdout) > 1:
+            run_sudo("/sbin/kextunload", "-b", bundle_id)
+            time.sleep(1)
+
+        found = run_sudo("/usr/sbin/kextfind", "-b", bundle_id).stdout
+        sudo_each(
+            [Path(os.fsdecode(p)) for p in found.splitlines() if p],
+            "/bin/rm",
+            "-r",
+            "-f",
+        )
+
+
 def sudo_each(paths: Sequence[Path], *cmd: str, check: bool = True) -> None:
     """Run `cmd` as root over the paths, fed to xargs so any number fits.
 
@@ -914,6 +938,7 @@ _RUNNERS = {
     "launchctl": _launchctl,
     "quit": _quit,
     "signal": _signal,
+    "kext": _kext,
     "pkgutil": _pkgutil,
     "delete": _delete,
     "trash": _trash,
