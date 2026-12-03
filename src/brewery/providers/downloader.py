@@ -26,6 +26,7 @@ _GHCR_HOSTS = frozenset({"ghcr.io"})
 NO_CHECK = "no_check"
 _OCI_LAYER_ACCEPT = "application/vnd.oci.image.layer.v1.tar+gzip"
 _CHUNK = 1_048_576  # 1 MiB
+_FORM = "application/x-www-form-urlencoded"  # As curl's `-d`
 
 # Hard ceiling on a downloaded bottle: the sha256 can only be checked once the
 # whole body is on disk, so a hostile or wedged response fills the disk before
@@ -53,12 +54,16 @@ class BottleRef:
         url: The download URL of the bottle.
         sha256: The expected SHA256 checksum of the bottle, or `NO_CHECK`.
         headers: Extra (name, value) request headers, such as a cask's referer.
+        method: The HTTP method, POST for a cask's `using: :post`.
+        data: The form-encoded body to send, or None for none.
     """
 
     name: str
     url: str
     sha256: str  # Lowercase hex
     headers: tuple[tuple[str, str], ...] = ()
+    method: str = "GET"
+    data: str | None = None
 
     @property
     def key(self) -> str:
@@ -233,10 +238,12 @@ class Downloader:
         downloaded = 0
         try:
             with os.fdopen(fd, "wb") as out:
+                form = {} if ref.data is None else {"Content-Type": _FORM}
                 async with self._client.stream(
-                    "GET",
+                    ref.method,
                     ref.url,
-                    headers={**self._headers(ref.url), **dict(ref.headers)},
+                    headers={**self._headers(ref.url), **form, **dict(ref.headers)},
+                    content=ref.data,
                     follow_redirects=True,
                 ) as resp:
                     if resp.status_code in RETRYABLE_STATUS:

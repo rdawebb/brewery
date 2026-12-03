@@ -540,3 +540,22 @@ async def test_ref_headers_are_sent(tmp_path) -> None:
         await dl.fetch(ref)
 
     assert (seen[0]["referer"], seen[0]["cookie"]) == ("https://example.org/", "a=1")
+
+
+async def test_post_sends_its_form(tmp_path) -> None:
+    """Test that a POST ref sends its method and form body."""
+    blob = _blob(15)
+    seen: list[httpx2.Request] = []
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        seen.append(req)
+        return httpx2.Response(200, content=blob)
+
+    ref = BottleRef(
+        "foo", "https://example.org/Foo.pkg", NO_CHECK, method="POST", data="a=b+c"
+    )
+    async with _make(tmp_path, handler) as dl:
+        await dl.fetch(ref)
+
+    assert (seen[0].method, seen[0].content) == ("POST", b"a=b+c")
+    assert seen[0].headers["content-type"] == "application/x-www-form-urlencoded"

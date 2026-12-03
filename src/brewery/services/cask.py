@@ -40,6 +40,7 @@ from brewery.providers.cask import (
     read_cask_opts,
     unmet_requirement,
     url_headers,
+    url_request,
 )
 from brewery.providers.caskroom import (
     Download,
@@ -745,8 +746,14 @@ async def _fetch(
 
         return cast("dict[str, Path]", dict(zip(files, got, strict=True)))
 
+    method, url, data = url_request(str(row.url), row.url_specs)
     ref = BottleRef(
-        row.token, str(row.url), row.sha256 or NO_CHECK, url_headers(row.url_specs)
+        row.token,
+        url,
+        row.sha256 or NO_CHECK,
+        url_headers(row.url_specs),
+        method,
+        data,
     )
 
     return await _fetch_one(ref, downloader, progress, fresh=fresh)

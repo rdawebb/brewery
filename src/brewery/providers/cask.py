@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from brewery import __version__
 from brewery.core.catalog import CaskRow
@@ -232,6 +232,29 @@ def url_headers(specs: dict[str, Any] | None) -> tuple[tuple[str, str], ...]:
     return tuple(headers)
 
 
+def url_request(url: str, specs: dict[str, Any] | None) -> tuple[str, str, str | None]:
+    """The method, URL and form body a cask's `url using:` asks for.
+
+    Args:
+        url: The cask's `url`.
+        specs: The cask's decoded `url_specs`, or None.
+
+    Returns:
+        `(method, url, body)`: a POST sends its `data:` as the body, or else the
+        URL's query; the body is None when there's nothing to send.
+    """
+    specs = specs or {}
+    if specs.get("using") != "post":
+        return "GET", url, None
+
+    if "data" in specs:
+        return "POST", url, urlencode(specs["data"] or {})
+
+    base, sep, query = url.partition("?")
+
+    return "POST", base, query if sep else None
+
+
 @functools.cache
 def _curl_agent() -> str:
     """curl's own User-Agent, built from `curl --version`.
@@ -292,8 +315,11 @@ def _url_reason(specs: dict[str, Any]) -> str:
     Returns:
         The reason, or an empty string when `url_headers` covers them.
     """
-    # A tag/revision checkout or POST: only brew's strategies fetch
-    if foreign := sorted(specs.keys() - _HEADER_SPECS - _GIT_SPECS):
+    if (using := specs.get("using")) not in (None, "post"):
+        return f"`url using: {using}`"
+
+    # A tag/revision checkout: only brew's strategies fetch
+    if foreign := sorted(specs.keys() - _HEADER_SPECS - _GIT_SPECS - {"using", "data"}):
         return f"`url {foreign[0]}:`"
 
     agent = specs.get("user_agent")

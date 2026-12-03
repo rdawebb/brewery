@@ -21,6 +21,7 @@ from brewery.providers.cask import (
     read_cask_opts,
     unmet_requirement,
     url_headers,
+    url_request,
 )
 
 SEQUOIA = Platform(arch="arm64", os="macos", macos_major=15)
@@ -135,9 +136,9 @@ class TestClassify:
                 id="header",
             ),
             pytest.param(
-                {"url_specs": {"using": "post", "data": {"a": "b"}}},
-                "`url data:`",
-                id="post",
+                {"url_specs": {"using": "svn"}},
+                "`url using: svn`",
+                id="svn",
             ),
             pytest.param(
                 {"language_variations": [{"languages": ["de"], "default": False}]},
@@ -158,12 +159,50 @@ class TestClassify:
             {"user_agent": "Foo/1.0", "referer": "https://a/"},
             {"user_agent": ":curl"},
             {"user_agent": ":default"},
+            {"using": "post", "data": {"a": "b"}},
+            {"using": "post"},
         ],
     )
     def test_header_specs_are_native(self, specs) -> None:
-        """Test that the `url` options sent as headers keep the cask native."""
+        """Test that the `url` options sent as headers, or a POST, keep the cask native."""
         row = cask_row(artifacts=[{"app": ["Foo.app"]}], url_specs=specs)
         assert classify(row, SEQUOIA) == ""
+
+    @pytest.mark.parametrize(
+        ("url", "specs", "expected"),
+        [
+            pytest.param(
+                "https://a/x?q=1", None, ("GET", "https://a/x?q=1", None), id="get"
+            ),
+            pytest.param(
+                "https://a/x?q=1",
+                {"using": "post", "data": {"a": "b c", "d": "&"}},
+                ("POST", "https://a/x?q=1", "a=b+c&d=%26"),
+                id="data",
+            ),
+            pytest.param(
+                "https://a/x?q=1",
+                {"using": "post"},
+                ("POST", "https://a/x", "q=1"),
+                id="query",
+            ),
+            pytest.param(
+                "https://a/x?",
+                {"using": "post"},
+                ("POST", "https://a/x", ""),
+                id="empty",
+            ),
+            pytest.param(
+                "https://a/x",
+                {"using": "post"},
+                ("POST", "https://a/x", None),
+                id="bare",
+            ),
+        ],
+    )
+    def test_post_sends_data_or_the_query(self, url, specs, expected) -> None:
+        """Test that a POST sends its `data:`, or else the URL's query, as brew does."""
+        assert url_request(url, specs) == expected
 
     @pytest.mark.parametrize(
         "container",
