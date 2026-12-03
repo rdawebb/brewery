@@ -404,6 +404,7 @@ FULL = [
     {"bash_completion": ["completions/foo.bash"]},
     {"zsh_completion": ["completions/foo.zsh"]},
     {"fish_completion": ["completions/foo"]},
+    {"pwsh_completion": ["completions/foo.ps1"]},
 ]
 
 
@@ -431,7 +432,7 @@ class TestInstallArtifacts:
         (src / "bin").mkdir()
         (src / "bin" / "foo-cli").write_text("#!/bin/sh\n")
         (src / "completions").mkdir()
-        for name in ("foo.bash", "foo.zsh", "foo"):
+        for name in ("foo.bash", "foo.zsh", "foo", "foo.ps1"):
             (src / "completions" / name).write_text("")
 
         archive = tmp_path / "download"
@@ -472,6 +473,7 @@ class TestInstallArtifacts:
             "etc/bash_completion.d/foo": staged / "completions" / "foo.bash",
             "share/zsh/site-functions/_foo": staged / "completions" / "foo.zsh",
             "share/fish/vendor_completions.d/foo.fish": staged / "completions" / "foo",
+            "share/pwsh/completions/_foo.ps1": staged / "completions" / "foo.ps1",
         }
         for rel, source in links.items():
             assert os.readlink(brew.prefix / rel) == str(source), rel
@@ -1151,10 +1153,10 @@ class TestGeneratedCompletions:
         return {"bin/foo-cli": cli}
 
     @staticmethod
-    def _row(*args):
+    def _row(*args, version="1.0"):
         return cask_row(
             "foo",
-            version="1.0",
+            version=version,
             url="https://e.org/foo",
             artifacts=[
                 {"generate_completions_from_executable": ["bin/foo-cli", *args]}
@@ -1243,3 +1245,26 @@ class TestGeneratedCompletions:
 
         assert link.resolve() == keg.resolve()
         assert keg.read_text() == "formula\n"
+
+    def test_upgrade_replaces_old_completions(self, brew, cli, tmp_path) -> None:
+        """Test that an upgrade removes completions the new version doesn't write,
+        and that a failed one puts the old ones back."""
+        old = self._row({"base_name": "old", "shell_parameter_format": "none"})
+        install_artifacts(old, stage(old, cli, brew.caskroom), brew.env)
+        bash = brew.prefix / "etc/bash_completion.d"
+        (bash / "old").write_text("edited\n")
+
+        new = self._row(
+            {"shell_parameter_format": "none", "shells": ["bash"]}, version="2.0"
+        )
+        bad = tmp_path / "bad"
+        bad.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
+        with pytest.raises(ExtractionError):
+            upgrade_cask(new, bad, brew.env)
+
+        assert (bash / "old").read_text() == "edited\n"
+        assert not (bash / "foo-cli").exists()
+
+        upgrade_cask(new, cli, brew.env)
+
+        assert sorted(p.name for p in bash.iterdir()) == ["foo-cli"]

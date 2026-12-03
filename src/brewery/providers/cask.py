@@ -48,6 +48,7 @@ NATIVE_ARTIFACTS = frozenset(
         "bash_completion",
         "zsh_completion",
         "fish_completion",
+        "pwsh_completion",
         "uninstall",
         "zap",
         "target",

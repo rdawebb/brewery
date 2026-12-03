@@ -743,7 +743,8 @@ def upgrade_cask(
                 staged=old_sources,
                 prefix=env.prefix,
             )
-            _set_aside(old, old_sources, env, old_dirs, keep, done)
+            _set_aside(row.token, old, old_sources, env, old_dirs, keep, done)
+
             for key in _AFTER_REMOVAL:
                 cask_steps.run_stage(old, key, old_ctx)
 
@@ -932,6 +933,7 @@ def _rerun_steps(
 
 
 def _set_aside(
+    token: str,
     artifacts: list[dict[str, Any]],
     staged: Path,
     env: BreweryENV,
@@ -941,7 +943,11 @@ def _set_aside(
 ) -> None:
     """Move an installed version's artifacts back into its version dir, and unlink its links.
 
+    Generated completions go under its `.completions`, so the new version's are written
+    fresh and a failed upgrade can put the old ones back.
+
     Args:
+        token: The cask's token.
         artifacts: The receipt's `uninstall_artifacts`.
         staged: The installed version dir.
         env: The Homebrew layout.
@@ -955,6 +961,17 @@ def _set_aside(
     cellar = env.cellar.resolve()
     for stanza in artifacts:
         for key, args in stanza.items():
+            if key == "generate_completions_from_executable":
+                for target in _completion_paths(
+                    token, args, staged, env, dirs
+                ).values():
+                    if target.is_file() and not target.is_symlink():  # As uninstall
+                        source = staged / ".completions" / target.name
+                        source.parent.mkdir(exist_ok=True)
+                        _relocate(target, source)
+                        done.append((key, source, target))
+                continue
+
             if key not in _MOVED and key not in _LINKED:
                 continue
 
@@ -995,6 +1012,10 @@ def _put_back(done: list[tuple[str, Path, Path]]) -> None:
         done: The artifacts `_set_aside` handled.
     """
     for key, source, target in reversed(done):
+        if key == "generate_completions_from_executable":
+            _relocate(source, target)
+            continue
+
         if key in _LINKED:
             if not os.path.lexists(target):
                 target.symlink_to(source)
