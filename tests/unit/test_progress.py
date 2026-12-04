@@ -94,10 +94,23 @@ class TestBegin:
         """Test that a lone formula is not given an anchor bar counting to one."""
         reporter.begin(1)
 
-        assert reporter._overall is None
-        assert reporter._progress.tasks == []
+        assert not any(t.visible for t in reporter._progress.tasks)
 
         reporter.end()
+
+    async def test_a_nested_run_joins_the_open_display(self, reporter) -> None:
+        """Test that a begin inside another adds to it, and only the last end clears."""
+        reporter.begin(1)
+        reporter.begin(2)
+
+        [overall] = reporter._progress.tasks
+        assert (overall.visible, overall.total) == (True, 3)
+
+        reporter.end()
+        assert reporter._progress.tasks == [overall]
+
+        reporter.end()
+        assert reporter._progress.tasks == []
 
     async def test_the_display_is_not_revealed_immediately(self, reporter) -> None:
         """Test that begin arms the deferred reveal rather than starting the display.
@@ -143,6 +156,45 @@ class TestBegin:
         reporter.end()
 
         assert reporter._started is False
+
+    async def test_a_second_transaction_starts_fresh(self, reporter) -> None:
+        """Test that a cask run after its formula dependencies' run counts anew."""
+        reporter.begin(2)
+        reporter.finish("dep", Outcome.NATIVE.value)
+        reporter.end()
+
+        reporter.begin(3)
+
+        assert [t.fields["name"] for t in reporter._progress.tasks] == [
+            "[bold green]Installing[/bold green]"
+        ]
+        assert (reporter._done, reporter._total) == (0, 3)
+
+        reporter.end()
+
+
+class TestPaused:
+    """Tests that a sudo prompt takes the live display off screen."""
+
+    async def test_a_revealed_display_stops_and_restarts(self, reporter) -> None:
+        """Test that the display is stopped for the prompt and started again after."""
+        reporter.begin(2)
+        reporter._reveal()
+
+        with reporter.paused():
+            assert reporter._progress.live.is_started is False
+
+        assert reporter._progress.live.is_started is True
+
+    async def test_a_reveal_due_while_paused_waits(self, reporter) -> None:
+        """Test that a pending reveal firing mid-prompt starts the display only after."""
+        reporter.begin(2)
+
+        with reporter.paused():
+            reporter._reveal()
+            assert reporter._progress.live.is_started is False
+
+        assert reporter._progress.live.is_started is True
 
 
 class TestUpdate:

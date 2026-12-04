@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import atexit
+import getpass
+import os
 import sys
-from collections.abc import Iterable, Sequence
+import termios
+from collections.abc import Callable, Generator, Iterable, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from functools import partial
 from typing import TYPE_CHECKING
 
 from rich.prompt import Confirm
+from rich.status import Status
 from rich.text import Text
 from rich.theme import Theme
 
 from brewery.cli.context import console
+from brewery.core.sudo import askpass
 
 if TYPE_CHECKING:
-    from rich.status import Status
-
+    from brewery.cli.progress import ProgressReporter
     from brewery.core.models import Package
 
 _CONFIRM_BULLET = "•"
@@ -99,6 +106,109 @@ def confirm_or_cancel(
     return False
 
 
+@contextmanager
+def _tty_restored_at_exit() -> Generator[None]:
+    """Put the terminal's settings back at exit if a prompt is cut short.
+
+    A second Ctrl-C mid-prompt cuts `askpass`'s shutdown short, and its thread
+    dies in `getpass` with echo still off.
+
+    Yields:
+        None, with the restore registered until the block ends.
+    """
+    try:
+        fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+
+    except OSError:
+        yield  # No tty: getpass falls back to stdin, nothing to restore
+        return
+
+    try:
+        restore = partial(
+            termios.tcsetattr, fd, termios.TCSAFLUSH, termios.tcgetattr(fd)
+        )
+        atexit.register(restore)
+
+        try:
+            yield
+
+        finally:
+            atexit.unregister(restore)
+
+    finally:
+        os.close(fd)
+
+
+def sudo_ask(
+    pause: Callable[[], AbstractContextManager[object]] = nullcontext,
+) -> Callable[[str], str | None]:
+    """Build `askpass`'s `ask`, which reads sudo's password on the terminal.
+
+    Args:
+        pause: Takes the live display off screen while the prompt is up.
+
+    Returns:
+        A callable taking sudo's prompt and returning the password, or None
+        with no terminal or on Ctrl-D.
+    """
+
+    def ask(prompt: str) -> str | None:
+        """Read the password at `prompt`, or None with no terminal or on Ctrl-D."""
+        if not console.is_terminal:
+            return None
+
+        with pause(), _tty_restored_at_exit():
+            try:
+                return getpass.getpass(prompt)
+
+            except EOFError:
+                return None
+
+    return ask
+
+
+@contextmanager
+def _stopped(status: Status) -> Generator[None]:
+    """Stop a spinner for the block, and start it again after.
+
+    Args:
+        status: The spinner to take off screen.
+
+    Yields:
+        None, with the spinner stopped; it is started again on exit, even if
+        the block raises.
+    """
+    status.stop()
+    try:
+        yield
+
+    finally:
+        status.start()
+
+
+def sudo_prompts(
+    display: ProgressReporter | Status | None,
+) -> AbstractContextManager[None]:
+    """Answer sudo's prompts on the terminal, with `display` off screen meanwhile.
+
+    Args:
+        display: The live display to pause, or None when there isn't one.
+
+    Returns:
+        `askpass` set up with `sudo_ask`, for the length of a `with` block.
+    """
+    if display is None:
+        pause: Callable[[], AbstractContextManager[object]] = nullcontext
+
+    elif isinstance(display, Status):
+        pause = partial(_stopped, display)
+
+    else:
+        pause = display.paused
+
+    return askpass(sudo_ask(pause))
+
+
 def pkg_line(pkg: Package) -> str:
     """Format a package as 'name version' for a result list.
 
@@ -156,6 +266,16 @@ def print_failures(header: str, failures: Sequence[tuple[str, str]]) -> None:
 
     for name, reason in failures:
         console.print(f"  [dim]-[/dim] {name} - {reason}")
+
+
+def print_caveats(caveats: Sequence[tuple[str, str]]) -> None:
+    """Print (name, text) caveats, steps a run left to the user; no-op when empty.
+
+    Args:
+        caveats: Pairs of package name and what's left to do.
+    """
+    for name, text in caveats:
+        console.print(Text.assemble("\n", (name, "bold"), " ", text))
 
 
 def print_advisories(advisories: Sequence[tuple[str, str]]) -> None:

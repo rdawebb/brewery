@@ -135,6 +135,10 @@ def handle_error(error: Exception) -> int:
     Returns:
         An integer exit code.
     """
+    # TaskGroup cancels everything on first failure, so only first error is relevant
+    while isinstance(error, ExceptionGroup):
+        error = error.exceptions[0]
+
     if isinstance(error, BrewError):
         # A broken log sink must not stop the user seeing the error itself
         with contextlib.suppress(Exception):
@@ -188,8 +192,11 @@ def command_error(
     """
 
     def decorate(fn: Callable[P, None]) -> Callable[P, None]:
+        """Wrap command `fn` with the error handling."""
+
         @functools.wraps(fn)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> None:
+            """Run the command, turning its errors into messages and exit codes."""
             try:
                 return fn(*args, **kwargs)
 

@@ -88,6 +88,28 @@ def _reset_module_state() -> Generator[None, None, None]:
     yield
 
 
+@pytest.fixture(autouse=True)
+def sudo_validations(monkeypatch) -> list[None]:
+    """Record the cask services' up-front `sudo -v`, which never runs for real.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        A list gaining one entry per call.
+    """
+    import brewery.services.cask as cask_service
+
+    calls: list[None] = []
+
+    async def validate() -> None:
+        calls.append(None)
+
+    monkeypatch.setattr(cask_service, "validate", validate)
+
+    return calls
+
+
 @pytest.fixture
 def delays(monkeypatch) -> list[float]:
     """Record every retry backoff instead of sleeping through it.
@@ -287,9 +309,8 @@ def catalog(fixture_json) -> Generator[Catalog, None, None]:
     Yields:
         The populated Catalog.
     """
-    import orjson
-
     from brewery.core.catalog import Catalog
+    from brewery.core.catalog.parser import _parse_cask
 
     formula_data: dict = fixture_json["formula"]
     cask_data: dict = fixture_json["cask"]
@@ -332,28 +353,7 @@ def catalog(fixture_json) -> Generator[Catalog, None, None]:
 
     cat.write_formulae(formulae, deps, aliases)
 
-    casks = [
-        {
-            "token": c["token"],
-            "name": c["name"][0] if c.get("name") else None,
-            "desc": c.get("desc"),
-            "homepage": c.get("homepage"),
-            "tap": c.get("tap"),
-            "version": c.get("version"),
-            "sha256": c.get("sha256"),
-            "url": c.get("url"),
-            "auto_updates": int(c.get("autobump", False)),
-            "artifacts": orjson.dumps(c["artifacts"]).decode()
-            if c.get("artifacts")
-            else None,
-            "depends_on": orjson.dumps(c["depends_on"]).decode()
-            if c.get("depends_on")
-            else None,
-            "deprecated": int(c.get("deprecated", False)),
-            "disabled": int(c.get("disabled", False)),
-        }
-        for c in cask_data["casks"]
-    ]
+    casks = [_parse_cask(c) for c in cask_data["casks"]]
 
     cat.write_casks(casks)
 

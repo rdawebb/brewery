@@ -415,6 +415,44 @@ class TestParseCask:
         assert row["artifacts"] is None
         assert row["depends_on"] is None
 
+    def test_download_options_are_json_text(self) -> None:
+        """Test that container, url_specs and language_variations are kept for classify.
+
+        A variation can set its own `container`, so it's read after the host's
+        variation is merged.
+        """
+        variations = {"sonoma": {"container": {"nested": "Foo.dmg"}}}
+        language_variations = [{"languages": ["de"], "default": False, "url": "u"}]
+        row = _parse_cask(
+            self._obj(
+                url_specs={"user_agent": ":fake"},
+                language_variations=language_variations,
+                variations=variations,
+            ),
+            tag="sonoma",
+        )
+
+        assert orjson.loads(row["container"]) == {"nested": "Foo.dmg"}
+        assert orjson.loads(row["url_specs"]) == {"user_agent": ":fake"}
+        assert orjson.loads(row["language_variations"]) == language_variations
+        assert _parse_cask(self._obj())["container"] is None
+
+    @pytest.mark.parametrize(
+        ("tag", "url"),
+        [
+            pytest.param("sonoma", "https://example/intel.dmg", id="matching_tag"),
+            pytest.param("arm64_sonoma", "https://example/dmg", id="other_tag"),
+            pytest.param(None, "https://example/dmg", id="no_tag"),
+        ],
+    )
+    def test_host_variation_overrides_top_level(self, tag, url) -> None:
+        """Test that only the host's exact-tag variation overrides the top level."""
+        variations = {"sonoma": {"url": "https://example/intel.dmg", "sha256": "def"}}
+        row = _parse_cask(self._obj(variations=variations), tag=tag)
+        assert row["url"] == url
+        assert row["sha256"] == ("def" if tag == "sonoma" else "abc")
+        assert row["version"] == "120.0"
+
 
 class TestJsonText:
     """Tests for _json_text."""

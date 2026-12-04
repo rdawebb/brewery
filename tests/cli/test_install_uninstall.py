@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
-import pytest
+import asyncio
+import os
+from io import StringIO
 
+import pytest
+from rich.console import Console
+from rich.status import Status
+
+from brewery.cli import output as output_mod
 from brewery.cli.commands import install as install_mod
 from brewery.cli.commands import uninstall as uninstall_mod
+from brewery.core import sudo as sudo_mod
 from brewery.core.errors import EXIT_USER_ERROR, AlreadyInstalledWarning
 from brewery.core.models import Package, PackageKind
 
@@ -31,15 +39,16 @@ def installs(monkeypatch):
         monkeypatch: The pytest monkeypatch fixture.
 
     Returns:
-        A callable taking the (installed, failures) result to report, and
-        returning the list that accumulates one call record per invocation.
+        A callable taking the (installed, failures) result and caveats to report,
+        and returning the list that accumulates one call record per invocation.
     """
 
-    def _arrange(installed=(), failures=(), raises=None):
+    def _arrange(installed=(), failures=(), caveats=(), raises=None):
         calls: list[dict] = []
 
-        async def _install(repo, names, kind, *, progress=None):
+        async def _install(repo, names, kind, *, progress=None, **kwargs):
             calls.append({"names": names, "kind": kind, "progress": progress})
+            kwargs["caveats"].extend(caveats)  # Kept even by a run that then fails
             if raises is not None:
                 raise raises
 
@@ -67,8 +76,8 @@ def uninstalls(monkeypatch):
     def _arrange(removed=(), failures=()):
         calls: list[dict] = []
 
-        async def _uninstall(repo, names, kind):
-            calls.append({"names": names, "kind": kind})
+        async def _uninstall(repo, names, kind, *, zap=False, force=False):
+            calls.append({"names": names, "kind": kind, "zap": zap, "force": force})
 
             return list(removed), list(failures)
 
@@ -107,6 +116,25 @@ class TestInstall:
         assert "Failed to install 1 package(s)" in result.output
         assert "wget - 404 not found" in result.output
 
+    def test_caveats_follow_the_summary(self, run, installs) -> None:
+        """Test that a step left to the user prints after the summary, as plain text."""
+        installs(installed=[_pkg("foo")], caveats=[("foo", "open [/tmp/Foo.app]")])
+
+        result = run(["install", "foo", "--yes"])
+
+        assert result.exit_code == 0
+        summary = result.output.index("Installed 1 package(s)")
+        assert result.output.index("foo open [/tmp/Foo.app]") > summary
+
+    def test_a_failed_run_still_prints_the_caveats_it_kept(self, run, installs) -> None:
+        """Test that a cask installed before a run fails still shows its caveat."""
+        installs(raises=RuntimeError("bug"), caveats=[("foo", "open /tmp/Foo.app")])
+
+        result = run(["install", "foo", "--yes"])
+
+        assert result.exit_code != 0
+        assert "foo open /tmp/Foo.app" in result.output
+
     def test_declining_the_prompt_installs_nothing(self, run, installs) -> None:
         """Test that answering no exits 0 without reaching the service."""
         calls = installs()
@@ -135,13 +163,13 @@ class TestInstall:
         assert result.exit_code == 0
         assert calls[0]["names"] == ["wget"]
 
-    def test_the_kind_defaults_to_formula(self, run, installs) -> None:
-        """Test that an unqualified install targets formulae, as brew does."""
+    def test_no_flag_leaves_the_kind_to_the_service(self, run, installs) -> None:
+        """Test that an unqualified install lets the service pick formula or cask."""
         calls = installs(installed=[_pkg("wget")])
 
         run(["install", "wget", "--yes"])
 
-        assert calls[0]["kind"] is PackageKind.FORMULA
+        assert calls[0]["kind"] is None
 
     def test_the_cask_flag_is_forwarded(self, run, installs) -> None:
         """Test that --cask reaches the service as the cask kind."""
@@ -262,7 +290,62 @@ class TestUninstall:
 
         run(["uninstall", "iina", "--yes"])
 
-        assert calls[0]["kind"] is None
+        assert (calls[0]["kind"], calls[0]["zap"]) == (None, False)
+
+    @pytest.mark.parametrize("flag", ["zap", "force"])
+    def test_flag_reaches_the_service(self, run, uninstalls, flag) -> None:
+        """Test that --zap and --force are passed on."""
+        calls = uninstalls(removed=["iina"])
+
+        run(["uninstall", "iina", f"--{flag}", "--yes"])
+
+        assert calls[0][flag] is True
+
+    def test_the_spinner_pauses_for_a_sudo_prompt(self, run, monkeypatch) -> None:
+        """Test that a sudo prompt mid-uninstall stops the spinner, then restarts it."""
+        events: list[str] = []
+
+        class Spinner(Status):
+            """A fake spinner that records its stops and starts."""
+
+            def __init__(self) -> None:
+                """Skip Status's live display."""
+
+            def stop(self) -> None:
+                """Record that the spinner was stopped."""
+                events.append("stop")
+
+            def start(self) -> None:
+                """Record that the spinner was started."""
+                events.append("start")
+
+        def fake_getpass(prompt: str) -> str:
+            events.append(prompt)
+            return "hunter2"
+
+        async def _uninstall(repo, names, kind, *, zap=False, force=False):
+            # As sudo does: run the askpass helper, which asks brewery
+            helper = await asyncio.create_subprocess_exec(
+                os.environ["SUDO_ASKPASS"],
+                "Password:",
+                stdout=asyncio.subprocess.DEVNULL,
+            )
+            assert await asyncio.wait_for(helper.wait(), 10) == 0
+            return list(names), []
+
+        monkeypatch.setattr(uninstall_mod, "spinner", lambda message: Spinner())
+        monkeypatch.setattr(uninstall_mod, "uninstall_packages", _uninstall)
+        monkeypatch.setattr(
+            output_mod, "console", Console(file=StringIO(), force_terminal=True)
+        )
+        monkeypatch.setattr(output_mod.getpass, "getpass", fake_getpass)
+        monkeypatch.setattr(
+            sudo_mod, "_is_sudo", lambda _pid: True
+        )  # Stands in for sudo
+
+        run(["uninstall", "iina", "--yes"])
+
+        assert events == ["start", "stop", "Password:", "start", "stop"]
 
     @pytest.mark.parametrize("alias", ["rm", "del"])
     def test_the_aliases_reach_the_same_command(self, run, uninstalls, alias) -> None:

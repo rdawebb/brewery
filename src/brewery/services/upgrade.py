@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -21,16 +22,15 @@ if TYPE_CHECKING:
 UpgradeOutcome = tuple[list[Package], list[Package], Notes, Notes]
 
 
-def _select_outdated(installed: list[Package]) -> tuple[list[Package], Notes]:
+def _select_outdated(outdated: list[Package]) -> tuple[list[Package], Notes]:
     """Everything outdated, skipping pins without failing.
 
     Args:
-        installed: Every installed package, already merged.
+        outdated: Every outdated package, already merged.
 
     Returns:
         Tuple of (targets, advisories) - one advisory per pin left behind.
     """
-    outdated = [p for p in installed if PackageStatus.OUTDATED in p.status]
     advisories: Notes = [
         (p.name, "pinned - not upgraded")
         for p in outdated
@@ -83,10 +83,12 @@ def _drop_pinned(targets: list[Package]) -> tuple[list[Package], Notes]:
 
 
 def _drop_satisfied(targets: list[Package]) -> tuple[list[Package], list[Package]]:
-    """Hold back formulae that are already current, to report rather than re-pour.
+    """Hold back packages that are already current, to report rather than re-pour.
 
     The orchestrator forces requested targets past `is_satisfied`, so a current
-    formula would otherwise be re-poured in full.
+    formula would otherwise be re-poured in full; a named cask that updates itself
+    still counts as outdated, and one the catalog doesn't know (e.g. from a
+    third-party tap) is left for brew to judge.
 
     Args:
         targets: The named packages still bound for upgrade.
@@ -97,7 +99,10 @@ def _drop_satisfied(targets: list[Package]) -> tuple[list[Package], list[Package
     satisfied = [
         p
         for p in targets
-        if p.kind == PackageKind.FORMULA and PackageStatus.OUTDATED not in p.status
+        if PackageStatus.OUTDATED not in p.status
+        and not (
+            p.kind == PackageKind.CASK and p.metadata.get("latest_version") is None
+        )
     ]
     skip = {p.name for p in satisfied}
 
@@ -105,20 +110,21 @@ def _drop_satisfied(targets: list[Package]) -> tuple[list[Package], list[Package
 
 
 def _select_targets(
-    repo: Repository, installed: list[Package], names: list[str] | None
+    repo: Repository, installed: list[Package], names: list[str] | None, greedy: bool
 ) -> tuple[list[Package], list[Package], Notes, Notes]:
     """Resolve the packages to upgrade, and what to say about the ones skipped.
 
     Args:
-        repo: The data facade, for alias resolution.
+        repo: The data facade, for alias resolution and the outdated set.
         installed: Every installed package, already merged.
         names: Explicit targets, or None for "everything outdated".
+        greedy: With no names, also upgrade casks that update themselves.
 
     Returns:
         Tuple of (targets, already-current packages, advisories, failures).
     """
     if names is None:
-        targets, advisories = _select_outdated(installed)
+        targets, advisories = _select_outdated(repo.get_outdated(greedy=greedy))
 
         return targets, [], advisories, []
 
@@ -233,12 +239,14 @@ async def upgrade_packages(
     names: list[str] | None = None,
     kind: PackageKind | None = None,
     *,
+    greedy: bool = False,
     env: BreweryENV | None = None,
     formula: PackageBackend = brew.formula_backend,
     cask: PackageBackend = brew.cask_backend,
     progress: ProgressPort | None = None,
+    caveats: Notes | None = None,
 ) -> UpgradeOutcome:
-    """Upgrade packages and report upgraded, up-to-date, advisories, and failures.
+    """Upgrade packages and report upgraded, up-to-date, advisories, failures.
 
     Naming a formula that is already current reports it as up-to-date rather
     than reinstalling it.
@@ -247,10 +255,13 @@ async def upgrade_packages(
         repo: The data facade to read installed state and aliases through.
         names: Name(s) of the package(s) to upgrade.
         kind: Kind of the package(s) (formula, cask, auto (default))
+        greedy: With no names, also upgrade casks that update themselves.
         env: Brewery environment (paths), resolved by the pipeline if omitted.
         formula: Formula backend for the per-formula brew fallback.
-        cask: Cask backend, which handles casks wholesale.
+        cask: Cask backend for the casks brewery can't upgrade.
         progress: Optional progress sink for the native pipeline.
+        caveats: The list to add (name, text) caveats to, steps left to the user;
+            filled even when the run fails.
 
     Returns:
         Tuple of (upgraded packages, already up-to-date packages, (name, reason)
@@ -260,7 +271,9 @@ async def upgrade_packages(
         BrewCommandError: Propagated from provider.
     """
     installed: list[Package] = repo.cache_mgr.installed_packages()
-    targets, satisfied, advisories, failures = _select_targets(repo, installed, names)
+    targets, satisfied, advisories, failures = _select_targets(
+        repo, installed, names, greedy
+    )
 
     targets, satisfied = _filter_kind(targets, satisfied, kind)
 
@@ -270,21 +283,43 @@ async def upgrade_packages(
         p.name: _active_version(p) for p in (*targets, *satisfied)
     }
 
-    report: InstallReport | None = None
+    # The formulae upgrade alongside the casks, in one display
+    formula_run: asyncio.Task[InstallReport] | None = None
     if formula_names:
-        report = await run_upgrade(
-            formula_names,
-            _old_kegs(targets),
-            catalog=repo.catalog,
-            cache_mgr=repo.cache_mgr,
-            formula=formula,
-            run_brew=run_brew,
-            env=env,
-            progress=progress,
+        formula_run = asyncio.create_task(
+            run_upgrade(
+                formula_names,
+                _old_kegs(targets),
+                catalog=repo.catalog,
+                cache_mgr=repo.cache_mgr,
+                formula=formula,
+                run_brew=run_brew,
+                env=env,
+                progress=progress,
+            )
         )
 
-    if cask_names:
-        await upgrade_casks(cask_names, backend=cask)
+    cask_failures: Notes = []
+    caveats = [] if caveats is None else caveats
+
+    try:
+        if cask_names:
+            cask_failures = await upgrade_casks(
+                cask_names,
+                repo=repo,
+                backend=cask,
+                env=env,
+                progress=progress,
+                formula_run=formula_run,
+                caveats=caveats,
+            )
+
+        report = await formula_run if formula_run else None
+
+    finally:
+        if formula_run:  # Left running only if the casks failed
+            formula_run.cancel()
+            await asyncio.gather(formula_run, return_exceptions=True)
 
     # Only invalidate the cache if something actually changed
     if formula_names or cask_names:
@@ -294,7 +329,7 @@ async def upgrade_packages(
 
     # A failed upgrade keeps its old version, so by version alone it would look
     # "already current": exclude pipeline failures before classifying
-    pipeline_failures = _pipeline_failures(report)
+    pipeline_failures = [*_pipeline_failures(report), *cask_failures]
     failed = {name for name, _ in pipeline_failures}
     touched = [
         n

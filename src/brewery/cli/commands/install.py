@@ -18,12 +18,14 @@ from brewery.cli.error_formatting import CommandFailed, command_error
 from brewery.cli.output import (
     confirm_or_cancel,
     pkg_line,
+    print_caveats,
     print_failures,
     print_result,
+    sudo_prompts,
 )
 from brewery.cli.progress import make_reporter
 from brewery.core.errors import AlreadyInstalledWarning
-from brewery.core.models import PackageKind
+from brewery.core.models import Notes, PackageKind
 from brewery.services.install import install_packages
 
 
@@ -43,21 +45,33 @@ def install(
 
     Args:
         names: Name(s) of the package(s) to install.
-        formula: Install the package(s) as formulae (the default).
-        cask: Install the package(s) as casks.
+        formula: Install the package(s) as formulae.
+        cask: Install the package(s) as casks; with neither flag, each name is
+            a formula if one exists, else a cask.
         yes: If true, skip confirmation prompt.
     """
-    target: PackageKind = kind_from_flags(formula, cask) or PackageKind.FORMULA
+    target: PackageKind | None = kind_from_flags(formula, cask)
+    label = f"{target.value}: " if target else ""
 
     if not confirm_or_cancel(
-        f"Install {target.value}: {', '.join(names)}?", yes=yes, default=True
+        f"Install {label}{', '.join(names)}?", yes=yes, default=True
     ):
         return
 
     with _repository() as repo:
-        installed, failures = run_async(
-            coro=install_packages(repo, names, target, progress=make_reporter(console))
-        )
+        reporter = make_reporter(console)
+        caveats: Notes = []
+        try:
+            with sudo_prompts(reporter):
+                installed, failures = run_async(
+                    coro=install_packages(
+                        repo, names, target, progress=reporter, caveats=caveats
+                    )
+                )
+
+        except BaseException:
+            print_caveats(caveats)  # A failed run's installed casks still need them
+            raise
 
         print_result(
             f"✓ Installed {len(installed)} package(s)\n",
@@ -65,7 +79,10 @@ def install(
             style="bold green",
             bullet="→",
         )
+
         print_failures(f"✗ Failed to install {len(failures)} package(s)", failures)
+
+        print_caveats(caveats)
 
         sys.stdout.write("\n")
         if failures:

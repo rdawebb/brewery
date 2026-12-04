@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections import deque
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from rich.console import Console
@@ -140,29 +143,48 @@ class ProgressReporter:
         self._total = 0
         self._done = 0
         self._tasks: dict[str, TaskID] = {}
-        self._finished: deque[TaskID] = deque()  # finished rows, oldest first
+        self._finished: deque[TaskID] = deque()  # Finished rows, oldest first
         self._reveal_handle: asyncio.TimerHandle | None = None
+
+        # `_started` means the display is wanted; `_paused` keeps it off screen;
+        # `paused` runs on askpass's thread, so the lock covers both
         self._started = False
+        self._paused = False
+        self._lock = threading.Lock()
+        self._depth = 0  # Open begins; only the last end clears the display
 
     def begin(self, total: int) -> None:
         """Add the overall bar and arm the deferred reveal.
 
-        The overall anchor bar is only displayed for multi-package transactions;
-        for a single formula it is omitted.
+        The overall anchor bar is only shown once the display covers more than
+        one package; a 'begin' before the open display's end, such as concurrent
+        formula and cask runs, joins it, adding `total` to the overall bar.
 
         Args:
             total: The number of packages that will be installed.
         """
-        if total > 1:
-            self._total = total
-            self._overall = self._progress.add_task(
-                "",
-                total=total,
-                name="[bold green]Installing[/bold green]",
-                status=f"0/{total}",
-                glyph=" ",
-                activity="bar",
+        self._depth += 1
+        self._total += total
+
+        if self._overall is not None:
+            self._progress.update(
+                self._overall,
+                total=self._total,
+                status=f"{self._done}/{self._total}",
+                visible=self._total > 1,
             )
+            return
+
+        # Added hidden, so it stays above every row
+        self._overall = self._progress.add_task(
+            "",
+            total=self._total,
+            name="[bold green]Installing[/bold green]",
+            status=f"0/{self._total}",
+            glyph=" ",
+            activity="bar",
+            visible=self._total > 1,
+        )
 
         loop = asyncio.get_running_loop()
         self._reveal_handle = loop.call_later(_REVEAL_DELAY, self._reveal)
@@ -170,9 +192,34 @@ class ProgressReporter:
     def _reveal(self) -> None:
         """Start the live display (called by the deferred-reveal timer)."""
         self._reveal_handle = None
-        if not self._started:
-            self._progress.start()
-            self._started = True
+        with self._lock:
+            if not self._started:
+                self._started = True
+                if not self._paused:
+                    self._progress.start()
+
+    @contextmanager
+    def paused(self) -> Generator[None]:
+        """Take the live display off screen, such as for a sudo prompt.
+
+        A reveal that falls due while paused waits for the pause to end.
+
+        Yields:
+            None, with the display stopped; it is started again on exit if wanted.
+        """
+        with self._lock:
+            self._paused = True
+            if self._started:
+                self._progress.stop()
+
+        try:
+            yield
+
+        finally:
+            with self._lock:
+                self._paused = False
+                if self._started:
+                    self._progress.start()
 
     def _task_for(self, name: str) -> TaskID:
         """Return `name`'s task, creating it on first sight.
@@ -269,11 +316,29 @@ class ProgressReporter:
             self._progress.remove_task(self._finished.popleft())
 
     def end(self) -> None:
-        """Cancel a pending reveal and stop the live display (clears it)."""
+        """Cancel a pending reveal, stop the live display (clears it) and reset.
+
+        Only the 'end' matching the first 'begin' does this; an earlier one closes
+        a transaction that joined the display; resetting lets one command run
+        several displays in turn.
+        """
+        self._depth -= 1
+        if self._depth > 0:
+            return
+
         if self._reveal_handle is not None:
             self._reveal_handle.cancel()
             self._reveal_handle = None
 
-        if self._started:
-            self._progress.stop()
-            self._started = False
+        with self._lock:
+            if self._started:
+                self._progress.stop()
+                self._started = False
+
+        for tid in self._progress.task_ids:
+            self._progress.remove_task(tid)
+
+        self._overall = None
+        self._total = self._done = 0
+        self._tasks.clear()
+        self._finished.clear()

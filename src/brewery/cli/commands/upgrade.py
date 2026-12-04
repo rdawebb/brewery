@@ -19,12 +19,14 @@ from brewery.cli.output import (
     confirm_or_cancel,
     pkg_line,
     print_advisories,
+    print_caveats,
     print_failures,
     print_result,
+    sudo_prompts,
 )
 from brewery.cli.progress import make_reporter
 from brewery.core.errors import PinnedPackageWarning
-from brewery.core.models import Package, PackageKind
+from brewery.core.models import Notes, Package, PackageKind
 from brewery.services.upgrade import upgrade_packages
 
 
@@ -39,6 +41,10 @@ def upgrade(
     ] = None,
     formula: FormulaFlag = False,
     cask: CaskFlag = False,
+    greedy: Annotated[
+        bool,
+        app.Option("--greedy", "-g", help="Also upgrade casks that update themselves"),
+    ] = False,
     yes: Annotated[
         bool, app.Option("--yes", "-y", help="Skip confirmation prompt")
     ] = False,
@@ -49,6 +55,7 @@ def upgrade(
         names: Name(s) of the package(s) to upgrade (if None, upgrades all outdated).
         formula: Treat the package(s) as formulae.
         cask: Treat the package(s) as casks. With neither flag, auto-detects.
+        greedy: Also upgrade casks that update themselves (named ones always are).
         yes: If true, skip confirmation prompt.
     """
     kind: PackageKind | None = kind_from_flags(formula, cask)
@@ -62,7 +69,7 @@ def upgrade(
                 return
 
         else:
-            outdated: list[Package] = repo.get_outdated()
+            outdated: list[Package] = repo.get_outdated(greedy=greedy)
             if not outdated:
                 console.print("\n✓ All packages are up to date!\n", style="bold green")
                 return
@@ -81,9 +88,24 @@ def upgrade(
             ):
                 return
 
-        upgraded, current, advisories, failures = run_async(
-            coro=upgrade_packages(repo, names, kind, progress=make_reporter(console))
-        )
+        reporter = make_reporter(console)
+        caveats: Notes = []
+        try:
+            with sudo_prompts(reporter):
+                upgraded, current, advisories, failures = run_async(
+                    coro=upgrade_packages(
+                        repo,
+                        names,
+                        kind,
+                        greedy=greedy,
+                        progress=reporter,
+                        caveats=caveats,
+                    )
+                )
+
+        except BaseException:
+            print_caveats(caveats)  # A failed run's upgraded casks still need them
+            raise
 
         if not upgraded and not advisories and not failures and not current:
             console.print("✓ All packages are up to date!\n", style="bold green")
@@ -100,13 +122,15 @@ def upgrade(
 
         if current:
             print_result(
-                f"\n{len(current)} already up-to-date:\n",
+                f"{len(current)} already up-to-date:\n",
                 map(pkg_line, current),
                 style="dim",
                 line_style="dim",
             )
 
         print_failures(f"\n✗ {len(failures)} failed:", failures)
+
+        print_caveats(caveats)
 
         sys.stdout.write("\n")
         if failures:
