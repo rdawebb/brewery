@@ -6,9 +6,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-04
+
 ### Added
 
 - `outdated` and `upgrade` commands now report outdated casks with brew's rules: a cask is outdated when its version differs from the catalog's, `:latest` casks never are, and casks that update themselves are left out unless `--greedy`/`-g` is passed or the cask is named; `list` and `info` now mark such casks `Auto-Updates`
+- Casks now install natively, with any cask brewery can't handle falling back to `brew` individually with the reason logged; native installs cover apps, suites, fonts, Quick Look plugins, prefpanes, screen savers and every other `~/Library` artifact, binaries, manpages, completions (including those generated from the cask's own executable), keyboard layouts, command wrappers, generated scripts, pkgs and installer scripts. `depends_on formula` and `depends_on cask` are installed first
+- Native cask installs also handle `dmg`, `zip`, `tar`, flat `pkg`/`xar`, naked and nested containers, git-checkout font casks, downloads that need a `POST`, a cask's `preflight`/`postflight` steps, and language variants chosen from `--language` or `AppleLanguages`; an `installer manual` cask's instructions are printed after the summary
+- Casks now uninstall natively, and `uninstall --zap` also removes a cask's settings, caches and other files; quitting and signalling apps, removing `launchctl` jobs, login items, pkg receipts and kexts, running uninstall scripts and steps, and deleting or trashing files all run without `brew`; only a cask with no install receipt, or with Ruby `uninstall_preflight`/`uninstall_postflight` blocks, falls back to `brew`
+- A native cask uninstall that fails partway is reported as stopped and keeps its receipt, so running it again finishes the job; `uninstall --force` carries on past a failing step and passes `--force` on to `brew`
+- Casks now upgrade natively; an app whose signer hasn't changed keeps its Gatekeeper approval, and any app the upgrade quit is reopened; a failed upgrade restores the old version before falling back to `brew`
+- `sudo` prompts during `install`, `upgrade` and `uninstall`, from brewery or `brew`, are answered through brewery, which pauses the live display around the prompt; when root will be needed the password is asked for once up front and reused by `brew`; `HOMEBREW_NO_SUDO` refuses anything that needs root
+- `HOMEBREW_CASK_OPTS` is honoured, including directory overrides, `--no-binaries`, `--require-sha` and `--language`
+- Casks are installed into a Caskroom compatible with `brew`, so `brew` can still list, upgrade and uninstall anything brewery installed
+
+### Changed
+
+- `install` without `--formula`/`--cask` now checks the catalog, so a name that is only a cask installs the cask rather than being tried as a formula
+- Formulae and casks install and upgrade together in one display; casks handed to `brew` run up to eight at a time, each in its own row, and a failed `brew` run shows its last error line
+- Cask downloads run concurrently, and each cask is installed as soon as its download finishes; on APFS the download is cloned into place rather than copied, so a large app no longer takes twice its size on disk while it installs
+- Uninstalling a pinned formula or cask is refused, with a note naming the `unpin` command
+- A cask brewery's catalog doesn't know, such as one from a third-party tap, is handed to `brew` rather than rejected
+- A cask Mac can't run, such as one that needs a newer macOS, now fails with a reason naming the dependency chain, rather than being handed to `brew` to fail; an upgrade it blocks leaves the old version installed
+
+### Fixed
+
+- `brew`'s `sudo` prompt is no longer hidden behind the live display
+- Cancelling an install while a formula is being poured now finishes its post-install and linking first, rather than leaving it half-installed
+- An error from one of several concurrent installs or upgrades now exits with that error's message and code, rather than a generic failure
+- A cask that another brewery or `brew` process is working on is now reported as locked, rather than counted as up to date; the cask lock uses the same format as `brew`'s
+- A cask artifact that can't be installed because something else is in its place now names it
+
+### Security
+
+- Cask downloads stay quarantined, so Gatekeeper still checks every newly installed app; a cask whose quarantine can't be set falls back to `brew` rather than being installed unquarantined
+- `brotli` is pinned to >=1.2.1 for CVE-2026-111497
 
 ## [0.5.0] - 2026-10-25
 
@@ -125,7 +157,8 @@ Initial release.
 - Passthrough of unknown commands to `brew`
 - Package size calculation
 
-[Unreleased]: https://github.com/rdawebb/brewery/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/rdawebb/brewery/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/rdawebb/brewery/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/rdawebb/brewery/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/rdawebb/brewery/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/rdawebb/brewery/compare/v0.2.0...v0.3.0
