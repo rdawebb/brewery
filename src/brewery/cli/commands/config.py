@@ -58,6 +58,7 @@ def _config_status(path: Path) -> tuple[str, bool]:
 def _render_config() -> None:
     """Print the resolved settings and active retention policy."""
     from brewery.core.config import get_config_dir
+    from brewery.core.host import current_platform
     from brewery.core.settings import CONFIG_NAME, load_settings
 
     path = get_config_dir() / CONFIG_NAME
@@ -95,6 +96,12 @@ def _render_config() -> None:
 
     console.print("\n[bold]Display[/bold]")
     console.print(f"  Format            {s.display.format}")
+
+    host = current_platform()
+    if host and host.os == "macos" and host.arch == "amd64":
+        console.print("\n[bold]Intel[/bold]")
+        console.print(f"  Bottle repo       {s.bottles.repo_url or 'off'}")
+        console.print(f"  Build from source {s.intel.build_from_source}")
     sys.stdout.write("\n")
 
 

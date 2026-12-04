@@ -12,6 +12,7 @@ from brewery.core.errors import SettingsError
 from brewery.core.settings import (
     CONFIG_NAME,
     SETTABLE,
+    BottleSettings,
     DaemonSettings,
     DisplaySettings,
     RetentionSettings,
@@ -157,6 +158,45 @@ class TestWriteSetting:
         s = load_settings()
         assert s.retention.age_days == 7
         assert s.daemon.catalog_refresh_interval_mins == 15
+
+
+class TestIntelSettings:
+    """Tests for the bottle repo URL and the build-from-source choice."""
+
+    def test_defaults(self) -> None:
+        """Test that the repo points at its Pages base and building prompts."""
+        s = Settings()
+        assert s.bottles.repo_url == "https://rdawebb.github.io/brewery-bottles"
+        assert s.intel.build_from_source == "prompt"
+
+    @pytest.mark.parametrize(
+        ("raw", "want"),
+        [
+            (" https://example.com/bottles/ ", "https://example.com/bottles"),
+            ("", ""),  # Blank turns the repo off
+        ],
+    )
+    def test_repo_url_round_trips(self, config_home, raw, want) -> None:
+        """Test that a URL is normalised and blank is kept as off."""
+        assert write_setting("bottles.repo_url", raw) == want
+        assert get_setting("bottles.repo_url") == want
+
+    @pytest.mark.parametrize("bad", ["http://example.com", "example.com", "file:///x"])
+    def test_repo_url_rejects_non_https(self, config_home, bad) -> None:
+        """Test that only https serves the index, whose sha256s are the sole check."""
+        with pytest.raises(SettingsError, match="https"):
+            write_setting("bottles.repo_url", bad)
+
+    def test_non_string_repo_url_on_disk_falls_back(self, config_home) -> None:
+        """Test that a hand-edited non-string URL is dropped, not passed through."""
+        _write_config(config_home, {"bottles": {"repo_url": 42}})
+        assert load_settings().bottles == BottleSettings()
+
+    def test_build_from_source_choice(self, config_home) -> None:
+        """Test that the choice is normalised and an unknown value is refused."""
+        assert write_setting("intel.build_from_source", " Always ") == "always"
+        with pytest.raises(SettingsError):
+            write_setting("intel.build_from_source", "sometimes")
 
 
 class TestSettableRegistry:

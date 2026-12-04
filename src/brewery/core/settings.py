@@ -45,12 +45,28 @@ class DisplaySettings:
 
 
 @dataclass(frozen=True)
+class BottleSettings:
+    """The brewery bottle repo, consulted on Intel macOS only."""
+
+    repo_url: str = "https://rdawebb.github.io/brewery-bottles"  # "" turns it off
+
+
+@dataclass(frozen=True)
+class IntelSettings:
+    """Intel macOS fallbacks."""
+
+    build_from_source: str = "prompt"  # "prompt" | "never" | "always"
+
+
+@dataclass(frozen=True)
 class Settings:
     """Top-level user settings; every field defaults, so a partial file is valid."""
 
     retention: RetentionSettings = field(default_factory=RetentionSettings)
     daemon: DaemonSettings = field(default_factory=DaemonSettings)
     display: DisplaySettings = field(default_factory=DisplaySettings)
+    bottles: BottleSettings = field(default_factory=BottleSettings)
+    intel: IntelSettings = field(default_factory=IntelSettings)
 
 
 @dataclass(frozen=True)
@@ -135,6 +151,30 @@ def _check_choice(allowed: set[str]) -> Callable[[Any], str]:
     return check
 
 
+def _check_repo_url(value: Any) -> str:
+    """Validate a decoded value as an https base URL, or blank to turn the repo off.
+
+    Args:
+        value: The decoded value to validate.
+
+    Returns:
+        The URL without a trailing slash, or "".
+
+    Raises:
+        SettingsError: If the value is not a string, or not blank and not https.
+    """
+    if not isinstance(value, str):
+        raise SettingsError(f"{value!r} is not a string")
+
+    url = value.strip().rstrip("/")
+
+    # The index's sha256s are the only check on a repo bottle, so no plain http
+    if url and not url.startswith("https://"):
+        raise SettingsError("URL must start with https:// (or be blank to turn off)")
+
+    return url
+
+
 def _positive_int(raw: str) -> int:
     """Parse a positive integer from a CLI string.
 
@@ -173,6 +213,7 @@ def _positive_int_or_none(raw: str) -> int | None:
 
 _FORMATS = {"rich", "plain"}
 _format_choice = _check_choice(_FORMATS)  # A string value needs no separate decoding
+_build_choice = _check_choice({"prompt", "never", "always"})
 
 SETTABLE: dict[str, _Settable] = {
     "retention.age_days": _Settable(
@@ -195,6 +236,12 @@ SETTABLE: dict[str, _Settable] = {
         "daemon", "cleanup_interval_days", _positive_int, _check_positive_int
     ),
     "display.format": _Settable("display", "format", _format_choice, _format_choice),
+    "bottles.repo_url": _Settable(
+        "bottles", "repo_url", _check_repo_url, _check_repo_url
+    ),
+    "intel.build_from_source": _Settable(
+        "intel", "build_from_source", _build_choice, _build_choice
+    ),
 }
 
 # Per-field validators, derived from SETTABLE so the rules live in exactly one place
@@ -288,6 +335,8 @@ def load_settings() -> Settings:
         retention=_coerce(RetentionSettings, "retention", raw.get("retention", {})),
         daemon=_coerce(DaemonSettings, "daemon", raw.get("daemon", {})),
         display=_coerce(DisplaySettings, "display", raw.get("display", {})),
+        bottles=_coerce(BottleSettings, "bottles", raw.get("bottles", {})),
+        intel=_coerce(IntelSettings, "intel", raw.get("intel", {})),
     )
 
 
