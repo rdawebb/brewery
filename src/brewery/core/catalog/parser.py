@@ -29,6 +29,8 @@ _MACOS_MAJORS_DESC: tuple[int, ...] = tuple(sorted(_MACOS_CODENAMES, reverse=Tru
 
 _ANY_TAG = "all"  # The :any / :any_skip_relocation bottle, arch-independent
 
+_REPO_INDEX_SCHEMA = 1
+
 
 @dataclass(frozen=True, slots=True)
 class Bottle:
@@ -190,7 +192,12 @@ def load_formulae(
     aliases: list[dict[str, Any]] = []
 
     for obj in entries:
-        row, obj_deps, obj_aliases = _parse_formula(obj=obj, platform=resolved)
+        parsed = _parse_formula(obj=obj, platform=resolved)
+        if parsed is None:
+            log.warning(event="formula_malformed", name=obj.get("name"))
+            continue
+
+        row, obj_deps, obj_aliases = parsed
         formulae.append(row)
         deps.extend(obj_deps)
         aliases.extend(obj_aliases)
@@ -225,9 +232,96 @@ def load_casks(catalog: Catalog, body: bytes, platform: Platform | None = None) 
     return len(casks)
 
 
+def load_repo_bottles(catalog: Catalog, body: bytes) -> int:
+    """Parse the bottle repo's `index.json` body and write its rows.
+
+    Args:
+        catalog: The catalog store to write into.
+        body: Raw (decoded) `index.json` bytes.
+
+    Returns:
+        The number of bottles written.
+
+    Raises:
+        CatalogFetchError: The body is not JSON, has an unknown schema, or is empty.
+    """
+    try:
+        index: Any = orjson.loads(body)
+
+    except orjson.JSONDecodeError as e:
+        raise CatalogFetchError(
+            message="Bottle repo index is not valid JSON",
+            context={"feed": "bottles", "bytes": len(body), "error": str(e)},
+        ) from e
+
+    if (
+        not isinstance(index, dict)
+        or index.get("schema") != _REPO_INDEX_SCHEMA
+        or not isinstance(index.get("root_url"), str)
+        or not isinstance(index.get("tag"), str)
+        or not isinstance(bottles := index.get("bottles"), dict)
+        or not bottles
+    ):
+        raise CatalogFetchError(
+            message="Bottle repo index is empty or malformed; refusing to load",
+            context={
+                "feed": "bottles",
+                "schema": index.get("schema") if isinstance(index, dict) else None,
+            },
+        )
+
+    rows: list[dict[str, Any]] = []
+    for name, obj in bottles.items():
+        row = _parse_repo_bottle(name=name, obj=obj)
+        if row is None:
+            log.warning(event="repo_bottle_malformed", name=name)
+            continue
+
+        rows.append(row)
+
+    catalog.write_repo_bottles(
+        bottles=rows, root_url=index["root_url"].rstrip("/"), tag=index["tag"]
+    )
+
+    return len(rows)
+
+
+def _parse_repo_bottle(name: str, obj: Any) -> dict[str, Any] | None:
+    """Trim one index entry to its repo_bottle row.
+
+    Args:
+        name: The formula name the entry is keyed by.
+        obj: The index entry.
+
+    Returns:
+        The row, or None if a field the pour needs is missing.
+    """
+    if (
+        not isinstance(obj, dict)
+        or not all(
+            isinstance(obj.get(k), str) and obj[k]
+            for k in ("version", "sha256", "image")
+        )
+        or not all(type(obj.get(k, 0)) is int for k in ("revision", "rebuild"))
+    ):
+        return None
+
+    return {
+        "name": name,
+        "version": obj["version"],
+        "revision": obj.get("revision", 0),
+        "rebuild": obj.get("rebuild", 0),
+        "sha256": obj["sha256"],
+        "cellar": obj.get("cellar"),
+        "image": obj["image"],
+        "source_url": obj.get("source_url"),
+        "tab": _json_text(obj.get("tab")),
+    }
+
+
 def _parse_formula(
     obj: dict[str, Any], platform: Platform | None
-) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]] | None:
     """Trim one formula entry to its catalog row, deps, and alias rows.
 
     Args:
@@ -235,11 +329,18 @@ def _parse_formula(
         platform: The current platform, or None (source-only -> no bottle).
 
     Returns:
-        A tuple of the catalog row, deps, and alias rows.
+        A tuple of the catalog row, deps, and alias rows, or None if an
+        integer field isn't an int (a NOT NULL column would fail the whole feed).
     """
     name: str = obj["name"]
     versions: dict[str, Any] = obj.get("versions") or {}
     bottle_stable: dict[str, Any] = (obj.get("bottle") or {}).get("stable") or {}
+    if (
+        not all(type(obj.get(k, 0)) is int for k in ("revision", "version_scheme"))
+        or type(bottle_stable.get("rebuild", 0)) is not int
+    ):
+        return None
+
     bottle: Bottle | None = resolve_bottle(
         files=bottle_stable.get("files") or {}, platform=platform
     )

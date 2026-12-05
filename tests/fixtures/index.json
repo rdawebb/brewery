@@ -1,0 +1,33 @@
+{
+  "bottles": {
+    "cmake": {
+      "cellar": ":any_skip_relocation",
+      "image": "cmake",
+      "rebuild": 0,
+      "revision": 0,
+      "sha256": "bce1d620fdce1d5aebe92ff9ae70d308165dc9d43984e6dd462760c9903295cf",
+      "source_url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1.tar.gz",
+      "tab": {
+        "arch": "x86_64",
+        "runtime_dependencies": []
+      },
+      "version": "4.5.1"
+    },
+    "openssl@4": {
+      "cellar": "/usr/local/Cellar",
+      "image": "openssl/4",
+      "rebuild": 0,
+      "revision": 0,
+      "sha256": "76daddd82b401d63568e3d080a53d6e349284f392d9d4e0e40efdebb0b893235",
+      "source_url": "https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz",
+      "tab": {
+        "arch": "x86_64"
+      },
+      "version": "4.1.1"
+    }
+  },
+  "generated_at": "2026-12-04T05:42:09Z",
+  "root_url": "https://ghcr.io/v2/rdawebb/brewery-bottles",
+  "schema": 1,
+  "tag": "sequoia"
+}

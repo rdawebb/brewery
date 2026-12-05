@@ -3,16 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 
 import httpx2
 
 from brewery.core.catalog import Catalog, api, parser
 from brewery.core.catalog.api import CatalogFetchError, _HttpClient
+from brewery.core.host import current_platform
 from brewery.core.logging import BreweryLogger, configure_logging, get_logger
+from brewery.core.settings import load_settings
 
 log: BreweryLogger = get_logger(name=__name__)
 
 _TIMEOUT = 60.0
+
+# Feed name -> loader; a feed with no entry fails loudly rather than loading as casks
+_LOADERS: dict[str, Callable[[Catalog, bytes], int]] = {
+    "formula": parser.load_formulae,
+    "cask": parser.load_casks,
+    "bottles": parser.load_repo_bottles,
+}
 
 
 async def refresh_catalog(catalog: Catalog, client: _HttpClient | None = None) -> None:
@@ -40,17 +50,16 @@ async def _refresh(catalog: Catalog, client: _HttpClient) -> None:
         catalog: The catalog store to refresh.
         client: The HTTP client to use for fetching feeds.
     """
-    for feed in api.FEEDS:
+    feeds = api.feeds_for(
+        platform=current_platform(), repo_url=load_settings().bottles.repo_url
+    )
+    for feed in feeds:
         etag, last_modified = api.read_validators(catalog=catalog, feed=feed)
 
         result = await api.fetch_feed(feed, etag, last_modified, client=client)
 
         if result.modified and result.body is not None:
-            if feed.name == "formula":
-                count = parser.load_formulae(catalog, result.body)
-
-            else:
-                count = parser.load_casks(catalog, result.body)
+            count = _LOADERS[feed.name](catalog, result.body)
             log.info(event="catalog_feed_loaded", feed=feed.name, count=count)
 
         else:

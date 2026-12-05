@@ -14,7 +14,7 @@ from brewery.core.logging import BreweryLogger, get_logger
 
 log: BreweryLogger = get_logger(name=__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _DB_FILENAME = "catalog.db"
 
@@ -73,6 +73,19 @@ CREATE VIRTUAL TABLE formula_fts
 CREATE VIRTUAL TABLE cask_fts
     USING fts5(token, name, desc, content='cask', content_rowid='rowid');
 
+-- Bottles from the brewery bottle repo's index.json (Intel macOS only)
+CREATE TABLE repo_bottle (
+    name       TEXT PRIMARY KEY,
+    version    TEXT NOT NULL,
+    revision   INTEGER NOT NULL DEFAULT 0,
+    rebuild    INTEGER NOT NULL DEFAULT 0,
+    sha256     TEXT NOT NULL,
+    cellar     TEXT,              -- :any_skip_relocation | :any | <path>
+    image      TEXT NOT NULL,     -- GHCR image under the index's root_url
+    source_url TEXT,
+    tab        TEXT               -- JSON; BottleTabInfo fields
+);
+
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -115,9 +128,21 @@ _CASK_COLUMNS: tuple[str, ...] = (
     "disabled",
 )
 
+_REPO_BOTTLE_COLUMNS: tuple[str, ...] = (
+    "name",
+    "version",
+    "revision",
+    "rebuild",
+    "sha256",
+    "cellar",
+    "image",
+    "source_url",
+    "tab",
+)
+
 
 def _upsert_sql(table: str, columns: tuple[str, ...]) -> str:
-    """Build an ``INSERT OR REPLACE`` with named placeholders for a table.
+    """Build an `INSERT OR REPLACE` with named placeholders for a table.
 
     Args:
         table: The table name to insert into.
@@ -579,8 +604,8 @@ class Catalog:
 
         Args:
             formulae: Formula column dicts (keys = formula columns).
-            deps: Dep edge dicts with keys ``pkg``, ``dep``, ``kind``.
-            aliases: Alias dicts with keys ``alias``, ``name``.
+            deps: Dep edge dicts with keys `pkg`, `dep`, `kind`.
+            aliases: Alias dicts with keys `alias`, `name`.
         """
         formula_sql: str = _upsert_sql("formula", _FORMULA_COLUMNS)
         with self._conn:
@@ -621,6 +646,29 @@ class Catalog:
             self._conn.execute("INSERT INTO cask_fts(cask_fts) VALUES('rebuild')")
 
         log.info(event="catalog_casks_written", casks=len(casks))
+
+    def write_repo_bottles(
+        self, bottles: list[dict[str, Any]], root_url: str, tag: str
+    ) -> None:
+        """Replace the bottle repo's rows and its index-level values atomically.
+
+        Args:
+            bottles: Repo bottle column dicts (keys = repo_bottle columns).
+            root_url: The GHCR base the index's images live under.
+            tag: The bottle tag the repo builds for, e.g. "sequoia".
+        """
+        sql: str = _upsert_sql("repo_bottle", _REPO_BOTTLE_COLUMNS)
+        upsert_meta = (
+            "INSERT INTO meta(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+        )
+        with self._conn:
+            self._conn.execute("DELETE FROM repo_bottle")
+            self._conn.executemany(sql, bottles)
+            self._conn.execute(upsert_meta, ("bottles_root_url", root_url))
+            self._conn.execute(upsert_meta, ("bottles_tag", tag))
+
+        log.info(event="catalog_repo_bottles_written", bottles=len(bottles))
 
     def get_meta(self, key: str) -> str | None:
         """Read a value from the meta table.

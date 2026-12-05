@@ -11,6 +11,7 @@ import httpx2
 
 from brewery import __version__
 from brewery.core.errors import CatalogFetchError
+from brewery.core.host import Platform
 from brewery.core.logging import BreweryLogger, get_logger
 
 log: BreweryLogger = get_logger(name=__name__)
@@ -42,7 +43,7 @@ class _HttpClient(Protocol):
 class CatalogFeed:
     """One upstream catalog feed and the meta keys its validators live under."""
 
-    name: str  # "formula" | "cask"
+    name: str  # "formula" | "cask" | "bottles"
     url: str
     etag_key: str
     last_modified_key: str
@@ -70,6 +71,39 @@ CASK_FEED = CatalogFeed(
     last_modified_key="cask_last_modified",
 )
 FEEDS: tuple[CatalogFeed, ...] = (FORMULA_FEED, CASK_FEED)
+
+
+def repo_feed(repo_url: str) -> CatalogFeed:
+    """The brewery bottle repo's index feed.
+
+    Args:
+        repo_url: The repo's base URL, without a trailing slash.
+
+    Returns:
+        The feed for the repo's `index.json`.
+    """
+    return CatalogFeed(
+        name="bottles",
+        url=f"{repo_url}/index.json",
+        etag_key="bottles_etag",
+        last_modified_key="bottles_last_modified",
+    )
+
+
+def feeds_for(platform: Platform | None, repo_url: str) -> tuple[CatalogFeed, ...]:
+    """The feeds to refresh: the upstream ones, plus the bottle repo on Intel macOS.
+
+    Args:
+        platform: The host platform, or None if unresolvable.
+        repo_url: The `bottles.repo_url` setting; blank turns the repo off.
+
+    Returns:
+        The feeds to refresh, in order.
+    """
+    if repo_url and platform and platform.os == "macos" and platform.arch == "amd64":
+        return (*FEEDS, repo_feed(repo_url))
+
+    return FEEDS
 
 
 @dataclass(frozen=True, slots=True)

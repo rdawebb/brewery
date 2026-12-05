@@ -262,7 +262,7 @@ def fixture_text() -> dict[str, str]:
     """
     return {
         name: (FIXTURE_DIR / f"{name}.json").read_text()
-        for name in ("formula", "cask", "outdated")
+        for name in ("formula", "cask", "outdated", "index")
     }
 
 

@@ -5,16 +5,20 @@ from __future__ import annotations
 import orjson
 import pytest
 
+from brewery.core.catalog import Catalog
 from brewery.core.catalog.parser import (
     Bottle,
     _json_text,
     _macos_tag,
     _parse_cask,
     _parse_formula,
+    _parse_repo_bottle,
     candidate_tags,
+    load_repo_bottles,
     platform_tag,
     resolve_bottle,
 )
+from brewery.core.errors import CatalogFetchError
 from brewery.core.host import Platform
 
 
@@ -214,6 +218,14 @@ class TestResolveBottle:
         assert bottle == Bottle(url="u", sha256=None, cellar=None)
 
 
+def _parsed_formula(obj: dict, platform: Platform | None) -> tuple:
+    """Parse a formula the test expects to be well formed."""
+    parsed = _parse_formula(obj, platform=platform)
+    assert parsed is not None
+
+    return parsed
+
+
 class TestParseFormula:
     """Tests for _parse_formula."""
 
@@ -255,7 +267,9 @@ class TestParseFormula:
 
     def test_row_field_mapping(self) -> None:
         """Test that scalar fields map onto the catalog row."""
-        row, _, _ = _parse_formula(self._obj(), platform=Platform("arm64", "macos", 14))
+        row, _, _ = _parsed_formula(
+            self._obj(), platform=Platform("arm64", "macos", 14)
+        )
         assert row["name"] == "wget"
         assert row["desc"] == "retrieves files"
         assert row["version"] == "1.21.4"
@@ -264,7 +278,9 @@ class TestParseFormula:
 
     def test_boolean_coercion(self) -> None:
         """Test that truthy source values are coerced to real bools."""
-        row, _, _ = _parse_formula(self._obj(), platform=Platform("arm64", "macos", 14))
+        row, _, _ = _parsed_formula(
+            self._obj(), platform=Platform("arm64", "macos", 14)
+        )
         assert row["keg_only"] is True
         assert row["has_service"] is True  # Derived from non-empty service dict
         assert row["post_install"] is True
@@ -273,7 +289,7 @@ class TestParseFormula:
 
     def test_post_install_set_by_declarative_steps(self) -> None:
         """Test that post_install_steps alone gates the hook."""
-        row, _, _ = _parse_formula(
+        row, _, _ = _parsed_formula(
             self._obj(
                 post_install_defined=False,
                 post_install_steps=[{"type": "mkdir_p", "path": {"path": "var/pkg"}}],
@@ -284,7 +300,7 @@ class TestParseFormula:
 
     def test_post_install_false_without_steps_or_flag(self) -> None:
         """Test that an empty step list with no flag leaves the hook off."""
-        row, _, _ = _parse_formula(
+        row, _, _ = _parsed_formula(
             self._obj(post_install_defined=False, post_install_steps=[]),
             platform=Platform("arm64", "macos", 14),
         )
@@ -292,21 +308,23 @@ class TestParseFormula:
 
     def test_has_service_false_when_absent(self) -> None:
         """Test that has_service is False when no service block is present."""
-        row, _, _ = _parse_formula(
+        row, _, _ = _parsed_formula(
             self._obj(service=None), platform=Platform("arm64", "macos", 14)
         )
         assert row["has_service"] is False
 
     def test_missing_stable_version_becomes_empty(self) -> None:
         """Test that a missing stable version defaults to the empty string."""
-        row, _, _ = _parse_formula(
+        row, _, _ = _parsed_formula(
             self._obj(versions={}), platform=Platform("arm64", "macos", 14)
         )
         assert row["version"] == ""
 
     def test_bottle_resolved_into_row(self) -> None:
         """Test that a resolved bottle's fields populate the row."""
-        row, _, _ = _parse_formula(self._obj(), platform=Platform("arm64", "macos", 14))
+        row, _, _ = _parsed_formula(
+            self._obj(), platform=Platform("arm64", "macos", 14)
+        )
         assert row["bottle_url"] == "u"
         assert row["bottle_sha256"] == "s"
         assert row["bottle_cellar"] == ":any"
@@ -314,14 +332,14 @@ class TestParseFormula:
 
     def test_no_platform_yields_no_bottle(self) -> None:
         """Test that a None platform leaves bottle fields unset."""
-        row, _, _ = _parse_formula(self._obj(), platform=None)
+        row, _, _ = _parsed_formula(self._obj(), platform=None)
         assert row["bottle_url"] is None
         assert row["bottle_sha256"] is None
         assert row["bottle_cellar"] is None
 
     def test_deps_are_runtime_rows(self) -> None:
         """Test that dependencies become runtime dep rows keyed by package."""
-        _, deps, _ = _parse_formula(
+        _, deps, _ = _parsed_formula(
             self._obj(), platform=Platform("arm64", "macos", 14)
         )
         assert deps == [
@@ -331,7 +349,7 @@ class TestParseFormula:
 
     def test_aliases_and_oldnames_both_resolve_to_canonical(self) -> None:
         """Test that aliases and oldnames both map to the canonical name."""
-        _, _, aliases = _parse_formula(
+        _, _, aliases = _parsed_formula(
             self._obj(), platform=Platform("arm64", "macos", 14)
         )
         assert aliases == [
@@ -342,11 +360,24 @@ class TestParseFormula:
     def test_missing_collections_default_empty(self) -> None:
         """Test that absent deps/aliases/oldnames produce empty lists."""
         obj = {"name": "bare", "versions": {"stable": "1.0"}}
-        row, deps, aliases = _parse_formula(obj, platform=None)
+        row, deps, aliases = _parsed_formula(obj, platform=None)
         assert deps == []
         assert aliases == []
         assert row["revision"] == 0
         assert row["version_scheme"] == 0
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"revision": None},
+            {"version_scheme": "1"},
+            {"revision": True},
+            {"bottle": {"stable": {"rebuild": None, "files": {}}}},
+        ],
+    )
+    def test_non_int_integer_field_is_skipped(self, overrides) -> None:
+        """Test that a non-int revision, version_scheme or rebuild yields no row."""
+        assert _parse_formula(self._obj(**overrides), platform=None) is None
 
 
 class TestParseCask:
@@ -471,3 +502,71 @@ class TestJsonText:
     def test_encodes_list(self) -> None:
         """Test that a non-empty list is encoded to JSON text."""
         assert orjson.loads(str(_json_text([1, 2]))) == [1, 2]
+
+
+class TestLoadRepoBottles:
+    """Tests for loading the bottle repo's index.json."""
+
+    def test_loads_rows_and_index_values(self, tmp_path, fixture_text) -> None:
+        """Test that each bottle becomes a row and root_url/tag land in meta."""
+        with Catalog(db_path=tmp_path / "c.db") as cat:
+            assert load_repo_bottles(cat, fixture_text["index"].encode()) == 2
+
+            row = cat._conn.execute(
+                "SELECT * FROM repo_bottle WHERE name = 'openssl@4'"
+            ).fetchone()
+            assert row["version"] == "4.1.1"
+            assert row["image"] == "openssl/4"
+            assert row["cellar"] == "/usr/local/Cellar"
+            assert orjson.loads(row["tab"]) == {"arch": "x86_64"}
+            assert cat.get_meta("bottles_root_url") == (
+                "https://ghcr.io/v2/rdawebb/brewery-bottles"
+            )
+            assert cat.get_meta("bottles_tag") == "sequoia"
+
+    def test_reload_drops_bottles_gone_from_the_index(
+        self, tmp_path, fixture_json
+    ) -> None:
+        """Test that a full-index load replaces, not merges, the previous rows."""
+        index = fixture_json["index"]
+        with Catalog(db_path=tmp_path / "c.db") as cat:
+            load_repo_bottles(cat, orjson.dumps(index))
+            del index["bottles"]["cmake"]
+            load_repo_bottles(cat, orjson.dumps(index))
+
+            names = [r[0] for r in cat._conn.execute("SELECT name FROM repo_bottle")]
+            assert names == ["openssl@4"]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            b"not json",
+            b"[]",
+            b'{"schema": 2, "root_url": "u", "tag": "t", "bottles": {"a": {}}}',
+            b'{"schema": 1, "root_url": "u", "tag": "t", "bottles": {}}',
+            b'{"schema": 1, "tag": "t", "bottles": {"a": {}}}',
+        ],
+    )
+    def test_refuses_a_bad_index(self, tmp_path, body) -> None:
+        """Test that an unknown schema, a missing field or no bottles never loads."""
+        with (
+            Catalog(db_path=tmp_path / "c.db") as cat,
+            pytest.raises(CatalogFetchError),
+        ):
+            load_repo_bottles(cat, body)
+
+    @pytest.mark.parametrize(
+        "obj",
+        [
+            None,
+            {"version": "1", "image": "x"},  # No sha256
+            {"version": "1", "sha256": "", "image": "x"},
+            {"version": 1, "sha256": "a", "image": "x"},
+            {"version": "1", "sha256": "a", "image": "x", "revision": None},
+            {"version": "1", "sha256": "a", "image": "x", "rebuild": "1"},
+            {"version": "1", "sha256": "a", "image": "x", "rebuild": True},
+        ],
+    )
+    def test_entry_missing_a_pour_field_is_skipped(self, obj) -> None:
+        """Test that an entry the pour couldn't use yields no row."""
+        assert _parse_repo_bottle(name="x", obj=obj) is None

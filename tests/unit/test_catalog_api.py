@@ -8,13 +8,16 @@ from _mocks import not_modified, ok
 
 import brewery
 from brewery.core.catalog.api import (
+    FEEDS,
     FORMULA_FEED,
     CatalogFetchError,
+    feeds_for,
     fetch_feed,
     fetch_single_formula,
     read_validators,
     store_validators,
 )
+from brewery.core.host import Platform
 
 
 class MockMetaStore:
@@ -222,3 +225,29 @@ class TestValidators:
 
         # Not-modified path must not overwrite the stored validators
         assert store.get_meta("formula_etag") is None
+
+
+class TestFeedsFor:
+    """Tests for gating the bottle repo feed on Intel macOS and the setting."""
+
+    _URL = "https://example.com/bottles"
+
+    def test_intel_mac_adds_the_repo_index(self) -> None:
+        """Test that Intel macOS with a repo URL also refreshes its index."""
+        feeds = feeds_for(Platform(arch="amd64", os="macos", macos_major=15), self._URL)
+        assert feeds[:-1] == FEEDS
+        assert feeds[-1].name == "bottles"
+        assert feeds[-1].url == f"{self._URL}/index.json"
+
+    @pytest.mark.parametrize(
+        ("platform", "url"),
+        [
+            (Platform(arch="arm64", os="macos", macos_major=15), _URL),
+            (Platform(arch="amd64", os="linux"), _URL),
+            (None, _URL),
+            (Platform(arch="amd64", os="macos", macos_major=15), ""),  # Turned off
+        ],
+    )
+    def test_upstream_feeds_only_elsewhere(self, platform, url) -> None:
+        """Test that the repo is skipped off Intel macOS or with a blank URL."""
+        assert feeds_for(platform, url) == FEEDS
