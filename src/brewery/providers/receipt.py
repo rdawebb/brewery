@@ -123,9 +123,6 @@ def build_receipt(
 ) -> dict:
     """Assemble the receipt dict in brew's exact field order.
 
-    `arch` falls back to the host arch when the tab omits it (all bottles);
-    `built_on` is written verbatim, or null when the tab omits it.
-
     Args:
         homebrew_version: The Homebrew version string from the bottle tab.
         changed_files: Files modified during the build, from the bottle tab.
@@ -133,7 +130,6 @@ def build_receipt(
         compiler: The compiler used to build the bottle, from the tab.
         runtime_dependencies: Runtime deps resolved from the catalog.
         built_on: Platform dict from the tab, or None if absent.
-        arch: CPU architecture of the host machine.
         installed_on_request: True if the formula was explicitly requested.
         time: Unix timestamp of this installation.
         source: Formula source metadata from the catalog.

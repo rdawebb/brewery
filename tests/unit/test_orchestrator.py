@@ -46,7 +46,6 @@ def _tab(name: str = "x") -> BottleTabInfo:
         source_modified_time=1,
         compiler="clang",
         runtime_dependencies=[],
-        arch="x86_64",
         built_on={"os": "Macintosh"},
         path_exec_files=[],
         installed_size=None,

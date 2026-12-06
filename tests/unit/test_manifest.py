@@ -165,7 +165,6 @@ async def test_fetch_platform_bottle_tab() -> None:
     assert info.changed_files == ["bin/c_rehash", "lib/pkgconfig/libssl.pc"]
     assert info.source_modified_time == 1775564277
     assert info.compiler == "clang"
-    assert info.arch == "x86_64"
     assert info.built_on is not None
     assert info.built_on["cpu_family"] == "penryn"
 
@@ -174,10 +173,9 @@ async def test_fetch_platform_bottle_tab() -> None:
     assert info.runtime_dependencies[0]["compatibility_version"] == 1
 
 
-async def test_fetch_all_bottle_tab_has_no_arch_or_built_on() -> None:
+async def test_fetch_all_bottle_tab_has_no_built_on() -> None:
     """Test fetching the all bottle tab information."""
     info = await _fetch(_handler(_index([{"digest": DIGEST, "tab": TAB_ALL}])))
-    assert info.arch is None
     assert info.built_on is None
     assert info.compiler == "gcc-12"
     assert info.changed_files == []

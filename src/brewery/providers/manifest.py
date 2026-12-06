@@ -26,8 +26,7 @@ _INSTALLED_SIZE_ANNOTATION = "sh.brew.bottle.installed_size"
 class BottleTabInfo:
     """The build-time tab brew writes (mostly verbatim) into the receipt.
 
-    `arch` and `built_on` are None for `all` bottles; the receipt fills
-    arch from the host and writes built_on as null in that case.
+    `built_on` is None for `all` bottles; the receipt writes it as null in that case.
     """
 
     homebrew_version: str
@@ -35,7 +34,6 @@ class BottleTabInfo:
     source_modified_time: int
     compiler: str
     runtime_dependencies: list[dict]  # Tab shape: receipt strips compatibility_version
-    arch: str | None = None
     built_on: dict[str, object] | None = None
     path_exec_files: list[str] = field(default_factory=list)
     installed_size: int | None = None
@@ -369,7 +367,7 @@ def parse_tab(
     if not isinstance(tab, dict):
         raise ManifestParseError("tab is not an object", name=name, tag=tag)
 
-    # Required tab fields (present on both platform and all bottles)
+    # Required tab fields (present on both per-platform and `all` bottles)
     try:
         homebrew_version = tab["homebrew_version"]
         source_modified_time = int(tab["source_modified_time"])
@@ -380,8 +378,7 @@ def parse_tab(
             f"incomplete {_TAB_ANNOTATION}: {exc}", name=name, tag=tag
         ) from exc
 
-    # Optional on all bottles: arch and built_on are absent
-    arch = tab.get("arch")
+    # Optional: absent on `all` (platform-independent) bottles
     built_on = tab.get("built_on") or None  # Normalise {} -> None
 
     changed_files = list(tab.get("changed_files") or [])
@@ -393,7 +390,6 @@ def parse_tab(
         source_modified_time=source_modified_time,
         compiler=compiler,
         runtime_dependencies=runtime_dependencies,
-        arch=arch,
         built_on=built_on,
         path_exec_files=path_exec_files or [],
         installed_size=installed_size,
