@@ -518,7 +518,7 @@ class TestLoadRepoBottles:
             assert row["version"] == "4.1.1"
             assert row["image"] == "openssl/4"
             assert row["cellar"] == "/usr/local/Cellar"
-            assert orjson.loads(row["tab"]) == {"arch": "x86_64"}
+            assert orjson.loads(row["tab"])["arch"] == "x86_64"
             assert cat.get_meta("bottles_root_url") == (
                 "https://ghcr.io/v2/rdawebb/brewery-bottles"
             )
@@ -565,6 +565,14 @@ class TestLoadRepoBottles:
             {"version": "1", "sha256": "a", "image": "x", "revision": None},
             {"version": "1", "sha256": "a", "image": "x", "rebuild": "1"},
             {"version": "1", "sha256": "a", "image": "x", "rebuild": True},
+            {"version": "1", "sha256": "a", "image": "x"},  # No tab
+            {"version": "1", "sha256": "a", "image": "x", "tab": []},
+            {
+                "version": "1",
+                "sha256": "a",
+                "image": "x",
+                "tab": {"source_modified_time": 1, "compiler": "clang"},
+            },
         ],
     )
     def test_entry_missing_a_pour_field_is_skipped(self, obj) -> None:

@@ -2,23 +2,27 @@
 
 from __future__ import annotations
 
+import dataclasses
+from collections.abc import Collection
 from pathlib import Path
 from typing import Protocol
 
+from brewery.core.catalog.store import FormulaRow, RepoBottleRow
 from brewery.core.errors import AlreadyInstalledWarning, BrewCommandError
 from brewery.core.models import Package, PackageKind
 from brewery.providers.base import InstallBackend, UpgradeBackend
+from brewery.providers.manifest import BottleTabInfo, manifest_tag, parse_tab
 from brewery.providers.orchestrator import BrewPort, CatalogPort, FormulaRowP
 
 
 class CatalogSource(Protocol):
     """The catalog reads the adapter forwards (satisfied by `core.catalog.Catalog`).
 
-    Narrower than `Catalog` on purpose: naming only these four keeps the adapter
+    Narrower than `Catalog` on purpose: naming only these keeps the adapter
     checkable without dragging the whole catalog surface across the boundary.
     """
 
-    def get_formula(self, name: str) -> FormulaRowP | None:
+    def get_formula(self, name: str) -> FormulaRow | None:
         """Get a formula row by canonical name."""
         ...
 
@@ -32,6 +36,10 @@ class CatalogSource(Protocol):
 
     def aliases_of(self, name: str) -> list[str]:
         """Aliases that resolve to a formula."""
+        ...
+
+    def get_repo_bottle(self, name: str) -> RepoBottleRow | None:
+        """The bottle repo's entry for a formula."""
         ...
 
 
@@ -61,18 +69,27 @@ class CatalogAdapter:  # Implements orchestrator.CatalogPort
     `asyncio.to_thread`, never from inside one; see `Catalog`'s docstring.
     """
 
-    def __init__(self, catalog: CatalogSource, cache_mgr: InstalledSource) -> None:
+    def __init__(
+        self,
+        catalog: CatalogSource,
+        cache_mgr: InstalledSource,
+        repo_tags: Collection[str] = (),
+    ) -> None:
         """Initialise the adapter.
 
         Args:
             catalog: The catalog backing formula/alias/dependency lookups.
             cache_mgr: The installed-state cache, for `is_satisfied`.
+            repo_tags: Bottle tags this host can pour from the bottle repo; empty
+                when the repo is off (blank `bottles.repo_url`, or not Intel macOS).
         """
         self._catalog = catalog
         self._cache_mgr = cache_mgr
+        self._repo_tags = repo_tags
+        self._repo_tabs: dict[str, RepoBottleRow] = {}  # sha256 -> substituted row
 
     def get_formula(self, name: str) -> FormulaRowP | None:
-        """Get a formula by name.
+        """Get a formula by name, with the bottle repo's bottle when core has none.
 
         Args:
             name: The canonical formula name to look up.
@@ -80,7 +97,48 @@ class CatalogAdapter:  # Implements orchestrator.CatalogPort
         Returns:
             The formula row if found, else None.
         """
-        return self._catalog.get_formula(name)
+        fr = self._catalog.get_formula(name)
+        if not self._repo_tags or fr is None or fr.bottle_url:
+            return fr
+
+        # Only the exact build core describes: a repo that lags falls through
+        rb = self._catalog.get_repo_bottle(name)
+        if (
+            rb is None
+            or rb.tag not in self._repo_tags
+            or (rb.version, rb.revision) != (fr.version, fr.revision)
+        ):
+            return fr
+
+        self._repo_tabs[rb.sha256] = rb
+
+        return dataclasses.replace(
+            fr,
+            bottle_url=rb.url,
+            bottle_sha256=rb.sha256,
+            bottle_cellar=rb.cellar,
+            bottle_rebuild=rb.rebuild,
+        )
+
+    def repo_tab(self, bottle_sha256: str) -> BottleTabInfo | None:
+        """The tab of a repo bottle `get_formula` substituted, from the index.
+
+        Args:
+            bottle_sha256: The bottle's digest.
+
+        Returns:
+            The tab, or None when the digest isn't a repo bottle's.
+
+        Raises:
+            ManifestParseError: The index's tab is missing a required field.
+        """
+        rb = self._repo_tabs.get(bottle_sha256)
+        if rb is None:
+            return None
+
+        return parse_tab(
+            rb.tab, name=rb.name, tag=manifest_tag(rb.version, rb.revision, rb.rebuild)
+        )
 
     def resolve_alias(self, name: str) -> str:
         """Resolve a formula alias to its canonical name.

@@ -331,6 +331,44 @@ async def fetch_bottle_tab(
             f"unparseable {_TAB_ANNOTATION}: {exc}", name=name, tag=tag
         ) from exc
 
+    path_exec = ann.get(_PATH_EXEC_ANNOTATION)
+    raw_size = ann.get(_INSTALLED_SIZE_ANNOTATION)
+
+    return parse_tab(
+        tab,
+        name=name,
+        tag=tag,
+        path_exec_files=path_exec.split(",") if path_exec else [],
+        installed_size=int(raw_size) if raw_size else None,
+    )
+
+
+def parse_tab(
+    tab: object,
+    *,
+    name: str,
+    tag: str,
+    path_exec_files: list[str] | None = None,
+    installed_size: int | None = None,
+) -> BottleTabInfo:
+    """Lift the receipt fields from a bottle's build-time tab.
+
+    Args:
+        tab: The decoded tab, from a manifest annotation or the bottle repo's index.
+        name: Formula name, for errors.
+        tag: Manifest tag, for errors.
+        path_exec_files: The manifest's path-exec annotation, if any.
+        installed_size: The manifest's installed-size annotation, if any.
+
+    Returns:
+        BottleTabInfo with the bottle-intrinsic receipt fields.
+
+    Raises:
+        ManifestParseError: A required tab field is missing or malformed.
+    """
+    if not isinstance(tab, dict):
+        raise ManifestParseError("tab is not an object", name=name, tag=tag)
+
     # Required tab fields (present on both platform and all bottles)
     try:
         homebrew_version = tab["homebrew_version"]
@@ -349,12 +387,6 @@ async def fetch_bottle_tab(
     changed_files = list(tab.get("changed_files") or [])
     runtime_dependencies = list(tab.get("runtime_dependencies") or [])
 
-    path_exec = ann.get(_PATH_EXEC_ANNOTATION)
-    path_exec_files = path_exec.split(",") if path_exec else []
-
-    raw_size = ann.get(_INSTALLED_SIZE_ANNOTATION)
-    installed_size = int(raw_size) if raw_size else None
-
     return BottleTabInfo(
         homebrew_version=homebrew_version,
         changed_files=changed_files,
@@ -363,6 +395,6 @@ async def fetch_bottle_tab(
         runtime_dependencies=runtime_dependencies,
         arch=arch,
         built_on=built_on,
-        path_exec_files=path_exec_files,
+        path_exec_files=path_exec_files or [],
         installed_size=installed_size,
     )

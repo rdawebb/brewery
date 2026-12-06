@@ -201,6 +201,21 @@ class CaskRow:
     disabled: bool
 
 
+@dataclass(frozen=True, slots=True)
+class RepoBottleRow:
+    """A bottle from the brewery bottle repo, with its blob URL resolved."""
+
+    name: str
+    version: str
+    revision: int
+    rebuild: int
+    sha256: str
+    cellar: str | None
+    url: str  # <root_url>/<image>/blobs/sha256:<sha256>
+    tag: str  # The bottle tag the repo builds for, e.g. "sequoia"
+    tab: Any | None  # Parsed JSON (dict) or None
+
+
 def _json_or_none(value: str | None) -> Any | None:
     """Decode a stored JSON TEXT column, tolerating NULL and malformed data.
 
@@ -669,6 +684,35 @@ class Catalog:
             self._conn.execute(upsert_meta, ("bottles_tag", tag))
 
         log.info(event="catalog_repo_bottles_written", bottles=len(bottles))
+
+    def get_repo_bottle(self, name: str) -> RepoBottleRow | None:
+        """Get the bottle repo's entry for a formula.
+
+        Args:
+            name: The canonical formula name.
+
+        Returns:
+            The repo bottle, or None if the repo holds none for the formula.
+        """
+        row = self._conn.execute(
+            "SELECT * FROM repo_bottle WHERE name = ?", (name,)
+        ).fetchone()
+        root_url = self.get_meta("bottles_root_url")
+        tag = self.get_meta("bottles_tag")
+        if row is None or root_url is None or tag is None:
+            return None
+
+        return RepoBottleRow(
+            name=row["name"],
+            version=row["version"],
+            revision=row["revision"],
+            rebuild=row["rebuild"],
+            sha256=row["sha256"],
+            cellar=row["cellar"],
+            url=f"{root_url}/{row['image']}/blobs/sha256:{row['sha256']}",
+            tag=tag,
+            tab=_json_or_none(row["tab"]),
+        )
 
     def get_meta(self, key: str) -> str | None:
         """Read a value from the meta table.

@@ -22,6 +22,18 @@ class Platform:
     macos_major: int | None = None  # None on Linux
 
 
+def is_intel_mac(platform: Platform | None) -> bool:
+    """Whether a platform is Intel macOS, the only host the bottle repo serves.
+
+    Args:
+        platform: The platform to check, or None if unresolvable.
+
+    Returns:
+        True for macOS on amd64.
+    """
+    return platform is not None and platform.os == "macos" and platform.arch == "amd64"
+
+
 def _detect_arch() -> str:
     """Map the host machine name to a bottle arch token.
 

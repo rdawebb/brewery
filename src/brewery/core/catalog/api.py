@@ -11,7 +11,7 @@ import httpx2
 
 from brewery import __version__
 from brewery.core.errors import CatalogFetchError
-from brewery.core.host import Platform
+from brewery.core.host import Platform, is_intel_mac
 from brewery.core.logging import BreweryLogger, get_logger
 
 log: BreweryLogger = get_logger(name=__name__)
@@ -100,7 +100,7 @@ def feeds_for(platform: Platform | None, repo_url: str) -> tuple[CatalogFeed, ..
     Returns:
         The feeds to refresh, in order.
     """
-    if repo_url and platform and platform.os == "macos" and platform.arch == "amd64":
+    if repo_url and is_intel_mac(platform):
         return (*FEEDS, repo_feed(repo_url))
 
     return FEEDS

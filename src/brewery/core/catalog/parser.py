@@ -294,7 +294,7 @@ def _parse_repo_bottle(name: str, obj: Any) -> dict[str, Any] | None:
         obj: The index entry.
 
     Returns:
-        The row, or None if a field the pour needs is missing.
+        The row, or None if a field the pour needs (tab included) is missing.
     """
     if (
         not isinstance(obj, dict)
@@ -303,6 +303,9 @@ def _parse_repo_bottle(name: str, obj: Any) -> dict[str, Any] | None:
             for k in ("version", "sha256", "image")
         )
         or not all(type(obj.get(k, 0)) is int for k in ("revision", "rebuild"))
+        # The tab fields parse_tab requires; it still checks their types
+        or not isinstance(tab := obj.get("tab"), dict)
+        or not tab.keys() >= {"homebrew_version", "source_modified_time", "compiler"}
     ):
         return None
 

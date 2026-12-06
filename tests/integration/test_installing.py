@@ -10,17 +10,21 @@ import os
 import sys
 import threading
 
+import orjson
 import pytest
 from _mocks import _RecordingProgress
 from _repo_helpers import _add_alias, _provider_calls, zip_app
 from _rows import cask_dict
 
 import brewery.services.cask as cask_service
-from brewery.core.errors import BrewTimeoutError
+from brewery.core.catalog.parser import load_repo_bottles
+from brewery.core.errors import BrewTimeoutError, DownloadError
+from brewery.core.host import Platform
 from brewery.core.locks import lock_path
 from brewery.core.models import PackageKind
 from brewery.core.shell import BrewResult
 from brewery.providers import brew as brew_mod
+from brewery.providers import pipeline
 from brewery.providers.orchestrator import Outcome
 from brewery.services.install import install_packages
 
@@ -95,6 +99,82 @@ class TestInstall:
         )
         assert [p.name for p in installed] == ["yazi"]
         assert failures == []
+
+
+class TestInstallFromBottleRepo:
+    """Tests for the bottle repo rung on an Intel Mac."""
+
+    async def test_unbottled_formula_pours_the_repo_bottle(
+        self, repo, mock_brew, fixture_json, monkeypatch
+    ) -> None:
+        """Test that the repo's blob is fetched and its tab read from the index."""
+        fr = repo.catalog.get_formula("ripgrep")
+        assert fr is not None and fr.bottle_url is None
+        index = fixture_json["index"]
+        index["bottles"] = {
+            "ripgrep": index["bottles"]["cmake"] | {"version": fr.version}
+        }
+        load_repo_bottles(repo.catalog, orjson.dumps(index))
+        monkeypatch.setattr(
+            pipeline, "current_platform", lambda: Platform("amd64", "macos", 15)
+        )
+
+        urls: list[str] = []
+        tabs: list[str] = []
+
+        class Offline:
+            """Records the bottle asked for, then fails so brew takes over."""
+
+            def __init__(self, cache_dir, client) -> None:
+                """Accept the pipeline's arguments.
+
+                Args:
+                    cache_dir: Unused.
+                    client: Unused.
+                """
+
+            async def fetch(self, ref, *, on_progress=None):
+                """Record the URL and fail the download.
+
+                Args:
+                    ref: The bottle reference.
+                    on_progress: Unused.
+
+                Raises:
+                    DownloadError: Always.
+                """
+                urls.append(ref.url)
+                raise DownloadError("offline", name=ref.name, url=ref.url)
+
+        async def ghcr_tab(client, *, name, **kw):
+            """Record a tab fetched from core's GHCR, which a repo bottle never needs.
+
+            Args:
+                client: Unused.
+                name: The formula name.
+                **kw: Unused.
+
+            Raises:
+                AssertionError: Always.
+            """
+            tabs.append(name)
+            raise AssertionError("repo bottle's tab fetched from GHCR")
+
+        monkeypatch.setattr(pipeline, "Downloader", Offline)
+        monkeypatch.setattr(pipeline, "fetch_bottle_tab", ghcr_tab)
+
+        _installed, failures = await install_packages(
+            repo, ["ripgrep"], kind=PackageKind.FORMULA
+        )
+
+        assert urls == [
+            "https://ghcr.io/v2/rdawebb/brewery-bottles/cmake/blobs/sha256:"
+            + index["bottles"]["ripgrep"]["sha256"]
+        ]
+        assert tabs == []
+        # The download failed, so brew was handed it rather than "no bottle"
+        assert _provider_calls(mock_brew, "install")
+        assert not any(r.startswith("no bottle for ") for _, r in failures)
 
 
 class TestInstallCasksViaBrew:

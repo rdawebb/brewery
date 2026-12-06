@@ -9,7 +9,21 @@
       "source_url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1.tar.gz",
       "tab": {
         "arch": "x86_64",
-        "runtime_dependencies": []
+        "binary_relocation_files": [],
+        "built_on": {
+          "clt": "16.4.0.0.1.1747106510",
+          "cpu_family": "ivybridge",
+          "os": "Macintosh",
+          "os_version": "macOS 15.7",
+          "preferred_perl": "5.34",
+          "xcode": "16.4"
+        },
+        "changed_files": [],
+        "compiler": "clang",
+        "homebrew_version": "7.0.16-40-g92a04e2",
+        "linkage_files": [],
+        "runtime_dependencies": [],
+        "source_modified_time": 1795094415
       },
       "version": "4.5.1"
     },
@@ -21,7 +35,44 @@
       "sha256": "76daddd82b401d63568e3d080a53d6e349284f392d9d4e0e40efdebb0b893235",
       "source_url": "https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz",
       "tab": {
-        "arch": "x86_64"
+        "arch": "x86_64",
+        "binary_relocation_files": [
+          "lib/libcrypto.4.dylib",
+          "lib/libcrypto.a"
+        ],
+        "built_on": {
+          "clt": "16.4.0.0.1.1747106510",
+          "cpu_family": "ivybridge",
+          "os": "Macintosh",
+          "os_version": "macOS 15.7",
+          "preferred_perl": "5.34",
+          "xcode": "16.4"
+        },
+        "changed_files": [
+          "lib/pkgconfig/libcrypto.pc",
+          "lib/pkgconfig/libssl.pc",
+          "lib/pkgconfig/openssl.pc"
+        ],
+        "compiler": "clang",
+        "homebrew_version": "7.0.19-2-g1cb0bdd",
+        "linkage_files": [
+          "bin/openssl",
+          "lib/libcrypto.4.dylib",
+          "lib/libssl.4.dylib",
+          "lib/ossl-modules/legacy.dylib"
+        ],
+        "runtime_dependencies": [
+          {
+            "bottle_rebuild": 0,
+            "compatibility_version": 1,
+            "declared_directly": true,
+            "full_name": "ca-certificates",
+            "pkg_version": "2026-11-05",
+            "revision": 0,
+            "version": "2026-11-05"
+          }
+        ],
+        "source_modified_time": 1796134114
       },
       "version": "4.1.1"
     }

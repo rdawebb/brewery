@@ -8,7 +8,10 @@ from pathlib import Path
 
 import httpx2
 
+from brewery.core.catalog.parser import candidate_tags
 from brewery.core.config import BreweryENV, get_brewery_env
+from brewery.core.host import current_platform, is_intel_mac
+from brewery.core.settings import load_settings
 from brewery.providers.base import PackageBackend
 from brewery.providers.downloader import Downloader
 from brewery.providers.install_adapters import (
@@ -17,7 +20,7 @@ from brewery.providers.install_adapters import (
     CatalogSource,
     InstalledSource,
 )
-from brewery.providers.manifest import fetch_bottle_tab
+from brewery.providers.manifest import BottleTabInfo, fetch_bottle_tab
 from brewery.providers.orchestrator import (
     InstallConfig,
     InstallReport,
@@ -66,10 +69,33 @@ def build_orchestrator(
         staging_root=env.prefix / "var" / "homebrew" / ".staging",
     )
 
+    plat = current_platform()
+    repo_on = is_intel_mac(plat) and bool(load_settings().bottles.repo_url)
+    adapter = CatalogAdapter(
+        catalog=catalog,
+        cache_mgr=cache_mgr,
+        repo_tags=candidate_tags(plat) if plat is not None and repo_on else (),
+    )
+    fetch_tab = functools.partial(fetch_bottle_tab, client)
+
+    async def tab_fetcher(*, bottle_sha256: str, **kw) -> BottleTabInfo:
+        """A repo bottle's tab from the index, else the tab from core's manifest.
+
+        Args:
+            bottle_sha256: The bottle's digest.
+            **kw: The rest of `fetch_bottle_tab`'s keywords.
+
+        Returns:
+            The bottle's tab.
+        """
+        tab = adapter.repo_tab(bottle_sha256)
+
+        return tab or await fetch_tab(bottle_sha256=bottle_sha256, **kw)
+
     return Orchestrator(
-        catalog=CatalogAdapter(catalog=catalog, cache_mgr=cache_mgr),
+        catalog=adapter,
         downloader=Downloader(cache_dir=env.bottle_cache, client=client),
-        tab_fetcher=functools.partial(fetch_bottle_tab, client),
+        tab_fetcher=tab_fetcher,
         brew=BrewAdapter(formula, run_brew),
         config=config,
         progress=progress,
