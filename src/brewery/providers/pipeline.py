@@ -62,15 +62,18 @@ def build_orchestrator(
     Returns:
         A configured Orchestrator.
     """
+    plat = current_platform()
+    intel, settings = is_intel_mac(plat), load_settings()
+    repo_on = intel and bool(settings.bottles.repo_url)
     config = InstallConfig(
         prefix=env.prefix,
         repository=env.repository,
         api_path=str(env.api_path),  # <cache>/api/formula.jws.json
         staging_root=env.prefix / "var" / "homebrew" / ".staging",
+        # "prompt" stays off until the up-front confirmation asks
+        build_from_source=intel and settings.intel.build_from_source == "always",
     )
 
-    plat = current_platform()
-    repo_on = is_intel_mac(plat) and bool(load_settings().bottles.repo_url)
     adapter = CatalogAdapter(
         catalog=catalog,
         cache_mgr=cache_mgr,

@@ -118,6 +118,7 @@ class CatalogAdapter:  # Implements orchestrator.CatalogPort
             bottle_sha256=rb.sha256,
             bottle_cellar=rb.cellar,
             bottle_rebuild=rb.rebuild,
+            repo_bottle=True,
         )
 
     def repo_tab(self, bottle_sha256: str) -> BottleTabInfo | None:
@@ -279,6 +280,27 @@ class BrewAdapter:
         """
         try:
             await self._run_brew(["postinstall", name])
+            return True
+
+        except BrewCommandError:
+            return False
+
+    async def build(self, name: str, *, upgrade: bool) -> bool:
+        """Build a formula from source; brew writes the receipt itself.
+
+        Through `run_brew` rather than the backend, whose batch runner is not
+        shaped for one unbounded build.
+
+        Args:
+            name: The canonical formula name to build.
+            upgrade: Whether to `brew upgrade` rather than `brew install`.
+
+        Returns:
+            True on success, False on a brew failure.
+        """
+        verb = "upgrade" if upgrade else "install"
+        try:
+            await self._run_brew([verb, "--build-from-source", name])
             return True
 
         except BrewCommandError:

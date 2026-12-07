@@ -307,6 +307,18 @@ async def test_post_install_success_and_failure() -> None:
     assert await adapter.post_install("openssl@3") is False
 
 
+@pytest.mark.parametrize(("upgrade", "verb"), [(False, "install"), (True, "upgrade")])
+async def test_build_runs_brew_from_source(upgrade, verb) -> None:
+    """Test that build asks brew for a source build, and False when brew fails."""
+    run = MockRunBrew()
+    adapter = BrewAdapter(MockBackend(), run)
+    assert await adapter.build("wget", upgrade=upgrade) is True
+    assert run.calls[-1] == [verb, "--build-from-source", "wget"]
+
+    adapter = BrewAdapter(MockBackend(), MockRunBrew(fail_on={verb}))
+    assert await adapter.build("wget", upgrade=upgrade) is False
+
+
 async def test_pinned_warning_from_backend_propagates() -> None:
     """Test that PinnedPackageWarning is not swallowed and propagates to the caller."""
     backend = MockBackend(exc=PinnedPackageWarning(package="wget"))
@@ -364,6 +376,7 @@ class TestRepoBottle:
         )
         assert fr.bottle_sha256 == _CMAKE_SHA
         assert fr.bottle_cellar == ":any_skip_relocation"
+        assert fr.repo_bottle  # So a failed pour builds or fails, never plain brew
         tab = adapter.repo_tab(_CMAKE_SHA)
         assert tab is not None
         assert tab.homebrew_version.startswith("7.0")
@@ -388,6 +401,7 @@ class TestRepoBottle:
 
         assert fr is not None
         assert fr.bottle_url is None
+        assert not fr.repo_bottle
         assert adapter.repo_tab(_CMAKE_SHA) is None
 
     async def test_official_bottle_is_preferred(self, catalog) -> None:

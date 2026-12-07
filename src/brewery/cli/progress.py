@@ -251,7 +251,7 @@ class ProgressReporter:
 
         Args:
             name: The formula name.
-            stage: "download" (with byte counts), "install", or "brew".
+            stage: "download" (with byte counts), "install", "brew" or "build".
             done: Downloaded bytes so far (download stage only).
             total: Total bytes, if the server reported a Content-Length.
         """
@@ -278,6 +278,11 @@ class ProgressReporter:
         elif stage == "brew":
             self._progress.update(
                 tid, glyph=_GLYPH_INSTALL, status="brew", activity="spinner"
+            )
+
+        elif stage == "build":
+            self._progress.update(
+                tid, glyph=_GLYPH_INSTALL, status="building", activity="spinner"
             )
 
     def finish(self, name: str, outcome: str) -> None:

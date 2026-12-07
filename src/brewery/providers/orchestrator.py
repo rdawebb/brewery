@@ -113,6 +113,11 @@ class FormulaRowP(Protocol):
         """The bottle's rebuild counter."""
         ...
 
+    @property
+    def repo_bottle(self) -> bool:
+        """Whether the bottle is the bottle repo's, as core has none for this host."""
+        ...
+
 
 class CatalogPort(Protocol):
     """Protocol for interacting with the formula catalog."""
@@ -265,6 +270,18 @@ class BrewPort(Protocol):
         """
         ...
 
+    async def build(self, name: str, *, upgrade: bool) -> bool:
+        """Build a formula from source.
+
+        Args:
+            name: The name of the formula to build.
+            upgrade: Whether this replaces an installed version.
+
+        Returns:
+            True if the build was successful, False otherwise.
+        """
+        ...
+
 
 class ProgressPort(Protocol):
     """Sink for install/upgrade progress events (UI-agnostic).
@@ -286,9 +303,10 @@ class ProgressPort(Protocol):
     ) -> None:
         """Report progress for `name` at `stage`.
 
-        Stages are "download", "install" (the native pour) and "brew" (handed to
-        the brew fallback); for the download stage, `done`/`total` are byte
-        counts (total may be None when the server sent no Content-Length).
+        Stages are "download", "install" (the native pour), "brew" (handed to
+        the brew fallback) and "build" (brew building from source); for the
+        download stage, `done`/`total` are byte counts (total may be None when
+        the server sent no Content-Length).
         """
         ...
 
@@ -334,6 +352,7 @@ class InstallConfig:
     repository: Path
     api_path: str  # source.path in the receipt, e.g. <cache>/api/formula.jws.json
     staging_root: Path | None = None  # Defaults to <prefix>/var/homebrew/.staging
+    build_from_source: bool = False  # Build when no bottle can be poured
 
     @property
     def cellar(self) -> Path:
@@ -361,6 +380,7 @@ class Outcome(Enum):
     BREW_INSTALL = "brew_install"  # Native failed -> brew installed
     BREW_LINK = "brew_link"  # Installed natively, brew did the linking
     BREW_UPGRADE = "brew_upgrade"  # Upgraded via brew
+    BREW_BUILD = "brew_build"  # No bottle to pour -> brew built from source
     INSTALLED_UNLINKED = (
         "installed_unlinked"  # Installed, neither we nor brew could link
     )
@@ -373,6 +393,7 @@ _INSTALLED = {
     Outcome.NATIVE_KEG_ONLY,
     Outcome.BREW_INSTALL,
     Outcome.BREW_LINK,
+    Outcome.BREW_BUILD,
     Outcome.INSTALLED_UNLINKED,
 }
 
@@ -508,6 +529,9 @@ class Orchestrator:
         self.progress = progress or NULL_PROGRESS
         self._install_sem = asyncio.Semaphore(install_concurrency)
         self._tab_sem = asyncio.Semaphore(tab_concurrency)
+        # Apart from `_install_sem`, so an hours-long build never holds a pour's
+        # slot; one at a time, as each build already runs make on every core
+        self._build_sem = asyncio.Semaphore(1)
 
     async def install(self, requested: list[str]) -> InstallReport:
         """Installs the requested formulae.
@@ -814,16 +838,11 @@ class Orchestrator:
 
         bottle_path, tab, bottle_error, tab_error = await fetch[name]
 
-        # Nothing is bottled for this host; falling back would fail as well, so
-        # fail with the one command that would work
+        # Nothing is bottled for this host, so only a source build can install it
         if fr is not None and _bottle_ref(name, fr) is None:
-            report.add_note(
-                name,
-                f"no bottle for {_host_tag()} - build from source: "
-                f"brew install --build-from-source {name}",
+            return await self._build(
+                name, f"no bottle for {_host_tag()}", report, upgrade=old is not None
             )
-
-            return Outcome.FAILED
 
         # No bottle file, no tab, or unknown formula -> brew owns this one
         if fr is None or bottle_path is None or tab is None:
@@ -834,6 +853,11 @@ class Orchestrator:
                 if bottle_path is None
                 else f"manifest tab unavailable: {tab_error}"
             )
+
+            # brew has no bottle of its own to pour for a repo bottle
+            if fr is not None and fr.repo_bottle:
+                return await self._build(name, reason, report, upgrade=old is not None)
+
             report.add_note(name, f"{reason} -> brew")
 
             return await self._brew_pour(name, upgrade=old is not None)
@@ -903,9 +927,46 @@ class Orchestrator:
             return Outcome.INSTALLED_UNLINKED
 
         # An install-stage failure -> brew pours this formula
-        report.add_note(name, f"install stage: {result.error}")
+        reason = f"install stage: {result.error}"
+        if fr.repo_bottle:
+            return await self._build(name, reason, report, upgrade=old is not None)
+
+        report.add_note(name, reason)
 
         return await self._brew_pour(name, upgrade=old is not None)
+
+    async def _build(
+        self, name: str, reason: str, report: InstallReport, *, upgrade: bool
+    ) -> Outcome:
+        """Build from source when `build_from_source` allows, else fail.
+
+        Args:
+            name: The name of the formula.
+            reason: Why no bottle can be poured.
+            report: The InstallReport the note goes to.
+            upgrade: Whether this is an upgrade operation.
+
+        Returns:
+            BREW_BUILD, or FAILED when the build is off or fails.
+        """
+        if not self.cfg.build_from_source:
+            report.add_note(
+                name,
+                f"{reason} - to build from source: "
+                "brewery config set intel.build_from_source always",
+            )
+
+            return Outcome.FAILED
+
+        report.add_note(
+            name,
+            f"{reason} -> building from source (log: ~/Library/Logs/Homebrew/{name}/)",
+        )
+        async with self._build_sem:
+            self.progress.update(name, "build")
+            ok = await self.brew.build(name, upgrade=upgrade)
+
+        return Outcome.BREW_BUILD if ok else Outcome.FAILED
 
     async def _brew_pour(self, name: str, *, upgrade: bool) -> Outcome:
         """Brew fallback: `brew upgrade` for an upgrade target, else `brew install`.

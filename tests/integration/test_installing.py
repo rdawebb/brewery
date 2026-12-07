@@ -172,9 +172,15 @@ class TestInstallFromBottleRepo:
             + index["bottles"]["ripgrep"]["sha256"]
         ]
         assert tabs == []
-        # The download failed, so brew was handed it rather than "no bottle"
-        assert _provider_calls(mock_brew, "install")
-        assert not any(r.startswith("no bottle for ") for _, r in failures)
+        # A failed repo download must not reach a plain `brew install`, which
+        # would build unasked; building is off by default
+        assert not _provider_calls(mock_brew, "install")
+        assert any(
+            n == "ripgrep"
+            and "bottle download failed" in r
+            and "intel.build_from_source always" in r
+            for n, r in failures
+        )
 
 
 class TestInstallCasksViaBrew:

@@ -10,7 +10,7 @@ from _stubs import MockPorts, _run_brew
 
 import brewery.providers.pipeline as svc
 from brewery.core.host import Platform
-from brewery.core.settings import BottleSettings, Settings
+from brewery.core.settings import BottleSettings, IntelSettings, Settings
 from brewery.providers.install_adapters import BrewAdapter, CatalogAdapter
 from brewery.providers.orchestrator import InstallConfig, InstallReport, Outcome
 
@@ -335,3 +335,29 @@ class TestRepoGate:
         assert MockOrchestrator.last is not None
         tags = MockOrchestrator.last.kwargs["catalog"]._repo_tags
         assert ("sequoia" in tags) is on
+
+    @pytest.mark.parametrize(
+        ("platform", "choice", "on"),
+        [
+            (Platform("amd64", "macos", macos_major=15), "always", True),
+            (Platform("amd64", "macos", macos_major=15), "never", False),
+            (Platform("amd64", "macos", macos_major=15), "prompt", False),
+            (Platform("arm64", "macos", macos_major=15), "always", False),
+            (Platform("amd64", "linux"), "always", False),
+        ],
+    )
+    async def test_source_builds_follow_platform_and_setting(
+        self, patched, ports, mock_env, monkeypatch, platform, choice, on
+    ) -> None:
+        """Test that only Intel macOS with `always` lets the orchestrator build."""
+        monkeypatch.setattr(svc, "current_platform", lambda: platform)
+        monkeypatch.setattr(
+            svc,
+            "load_settings",
+            lambda: Settings(intel=IntelSettings(build_from_source=choice)),
+        )
+
+        await _install(["wget"], ports, env=mock_env)
+
+        assert MockOrchestrator.last is not None
+        assert MockOrchestrator.last.kwargs["config"].build_from_source is on

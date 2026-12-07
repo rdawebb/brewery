@@ -177,6 +177,7 @@ class FormulaRow:
     bottle_rebuild: int
     deprecated: bool
     disabled: bool
+    repo_bottle: bool = False  # The bottle repo's bottle stands in for core's
 
 
 @dataclass(frozen=True, slots=True)
