@@ -109,6 +109,89 @@ def _drop_satisfied(targets: list[Package]) -> tuple[list[Package], list[Package
     return [p for p in targets if p.name not in skip], satisfied
 
 
+def _outdated_group(
+    by_name: dict[str, Package], root: Package
+) -> tuple[list[Package], list[str]]:
+    """The root plus the outdated formulae that upgrading it would break.
+
+    Its deps, since the new bottle is built against their current versions, and its
+    dependents, built against the version it leaves behind; receipt runtime deps are
+    transitive, so `deps` and `used_by` reach each closure; the loop picks up the
+    closures of what it adds.
+
+    Args:
+        by_name: Every installed formula, by name.
+        root: The formula target to start from.
+
+    Returns:
+        Tuple of (the group, root first; the pinned outdated formulae it reached).
+    """
+    group: dict[str, Package] = {root.name: root}
+    pins: set[str] = set()
+    queue = [root]
+
+    while queue:
+        pkg = queue.pop()
+        for name in (*(d.name for d in pkg.deps), *pkg.used_by):
+            # A receipt names a tapped dep in full, as fs_state's `used_by` allows for
+            link = by_name.get(name) or by_name.get(name.rsplit("/", 1)[-1])
+            if link is None or link.name in group or link.name in pins:
+                continue
+
+            if PackageStatus.OUTDATED not in link.status:
+                continue
+
+            if PackageStatus.PINNED in link.status:
+                pins.add(link.name)
+                continue
+
+            group[link.name] = link
+            queue.append(link)
+
+    return list(group.values()), sorted(pins)
+
+
+def _with_outdated_links(
+    installed: list[Package], targets: list[Package]
+) -> tuple[list[Package], Notes]:
+    """Add each formula target's outdated links, holding back any that reach a pin.
+
+    A pinned link can't move with the target, and upgrading around it would leave it
+    linked against an old version; a held target's whole group stays behind; any group
+    containing one of its members reaches the same pin, so the holds are consistent.
+
+    Args:
+        installed: Every installed package, already merged.
+        targets: The packages selected for upgrade.
+
+    Returns:
+        Tuple of (targets plus their outdated links, (name, reason) per held target).
+    """
+    by_name = {p.name: p for p in installed if p.kind == PackageKind.FORMULA}
+    kept: dict[str, Package] = {}
+    held: Notes = []
+
+    for target in targets:
+        if target.kind != PackageKind.FORMULA:
+            kept.setdefault(target.name, target)
+            continue
+
+        group, pins = _outdated_group(by_name, target)
+        if pins:
+            held.append(
+                (
+                    target.name,
+                    f"needs pinned {', '.join(pins)} upgraded too - unpin to upgrade",
+                )
+            )
+            continue
+
+        for pkg in group:
+            kept.setdefault(pkg.name, pkg)
+
+    return list(kept.values()), held
+
+
 def _select_targets(
     repo: Repository, installed: list[Package], names: list[str] | None, greedy: bool
 ) -> tuple[list[Package], list[Package], Notes, Notes]:
@@ -123,14 +206,17 @@ def _select_targets(
     Returns:
         Tuple of (targets, already-current packages, advisories, failures).
     """
+    # A held target is skipped in a bulk upgrade, like a pin, but fails when named
     if names is None:
         targets, advisories = _select_outdated(repo.get_outdated(greedy=greedy))
+        targets, held = _with_outdated_links(installed, targets)
 
-        return targets, [], advisories, []
+        return targets, [], advisories + held, []
 
     targets, satisfied, failures = _select_named(repo, installed, names)
+    targets, held = _with_outdated_links(installed, targets)
 
-    return targets, satisfied, [], failures
+    return targets, satisfied, [], failures + held
 
 
 def _filter_kind(

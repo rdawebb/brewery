@@ -1,0 +1,78 @@
+"""Unit tests for upgrade target selection."""
+
+from __future__ import annotations
+
+from brewery.core.models import Dependency, Package, PackageKind, PackageStatus
+from brewery.services.upgrade import _with_outdated_links
+
+OUTDATED = PackageStatus.OUTDATED
+
+
+def _formula(
+    name: str,
+    status: PackageStatus = PackageStatus.NONE,
+    deps: tuple[str, ...] = (),
+    used_by: tuple[str, ...] = (),
+) -> Package:
+    """Helper: an installed formula with the given links.
+
+    Args:
+        name: The formula name.
+        status: Its status flags.
+        deps: Its (transitive) runtime deps.
+        used_by: Its installed dependents.
+
+    Returns:
+        The package.
+    """
+    return Package(
+        name=name,
+        kind=PackageKind.FORMULA,
+        status=status,
+        deps=[Dependency(name=d) for d in deps],
+        used_by=list(used_by),
+    )
+
+
+def test_outdated_deps_and_dependents_join_a_named_upgrade() -> None:
+    """Test that a named upgrade pulls in the outdated formulae linked to it.
+
+    rust's llvm is outdated, and so is llvm's own dep zstd, reached only through
+    llvm; z3's dependent llvm is found from z3 alone; current links stay.
+    """
+    rust = _formula("rust", OUTDATED, deps=("llvm", "z3", "pkgconf"))
+    z3 = _formula("z3", OUTDATED, used_by=("llvm", "rust"))
+    llvm = _formula("llvm", OUTDATED, deps=("z3", "zstd"), used_by=("rust",))
+    zstd = _formula("zstd", OUTDATED, used_by=("llvm",))
+    pkgconf = _formula("pkgconf", used_by=("rust",))
+    installed = [rust, z3, llvm, zstd, pkgconf]
+
+    targets, advisories = _with_outdated_links(installed, [rust])
+    assert {p.name for p in targets} == {"rust", "llvm", "z3", "zstd"}
+    assert advisories == []
+
+    targets, _ = _with_outdated_links(installed, [z3])
+    assert {p.name for p in targets} == {"z3", "llvm", "rust", "zstd"}
+
+
+def test_target_linked_to_a_pin_is_held_back() -> None:
+    """Test that a target whose links reach a pinned outdated formula is held back.
+
+    Pinned llvm depends on z3 and is a dep of rust, so both are held, with nothing
+    of their groups upgraded; an unrelated target still goes ahead.
+    """
+    rust = _formula("rust", OUTDATED, deps=("llvm", "z3"))
+    z3 = _formula("z3", OUTDATED, used_by=("llvm", "rust"))
+    llvm = _formula(
+        "llvm", OUTDATED | PackageStatus.PINNED, deps=("z3",), used_by=("rust",)
+    )
+    wget = _formula("wget", OUTDATED)
+    installed = [rust, z3, llvm, wget]
+
+    targets, held = _with_outdated_links(installed, [z3, wget])
+    assert [p.name for p in targets] == ["wget"]
+    assert held == [("z3", "needs pinned llvm upgraded too - unpin to upgrade")]
+
+    targets, held = _with_outdated_links(installed, [rust])
+    assert targets == []
+    assert [name for name, _ in held] == ["rust"]

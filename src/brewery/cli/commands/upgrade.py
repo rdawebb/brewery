@@ -128,7 +128,7 @@ def upgrade(
                 line_style="dim",
             )
 
-        print_failures(f"✗ {len(failures)} failed:", failures)
+        print_failures(f"✗ {len(failures)} failed:\n", failures)
 
         print_caveats(caveats)
 
