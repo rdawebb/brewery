@@ -415,6 +415,23 @@ class TestSchedulingOrdering:
         assert "dep" not in report.outcomes
         assert order == ["app"]
 
+    async def test_old_kegs_upgrade_in_the_install_run(self) -> None:
+        """Tests that installed formulae handed in as old kegs are re-poured in order.
+
+        dep is outdated under app, and user is dep's dependent: both are satisfied,
+        so only the old kegs bring them into the run.
+        """
+        deps = {"app": ["dep"], "dep": [], "user": ["dep"]}
+        cat = MockCatalogPort(_graph(deps), deps, satisfied={"dep", "user"})
+        order = []
+        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={}, order=order)
+        old = {"dep": Path("/hb/Cellar/dep/1.0"), "user": Path("/hb/Cellar/user/1.0")}
+        report = await o.install(["app"], old)
+
+        assert set(report.outcomes) == {"app", "dep", "user"}
+        assert order.index("dep") < order.index("app")
+        assert order.index("dep") < order.index("user")
+
     async def test_nothing_to_do_when_all_satisfied(self) -> None:
         """Tests that nothing is done when all dependencies are satisfied."""
         deps = {"x": []}

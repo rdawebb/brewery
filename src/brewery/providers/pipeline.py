@@ -108,6 +108,7 @@ def build_orchestrator(
 async def run_install(
     names: list[str],
     *,
+    old_kegs: dict[str, Path] | None = None,
     catalog: CatalogSource,
     cache_mgr: InstalledSource,
     formula: PackageBackend,
@@ -119,6 +120,7 @@ async def run_install(
 
     Args:
         names: Formula names to install (deps resolved from the catalog).
+        old_kegs: Installed formulae to upgrade in the same run -> current keg.
         catalog: The catalog backing formula/alias/dependency lookups.
         cache_mgr: Installed-state cache, used to answer `is_satisfied`.
         formula: Formula backend for the per-formula brew fallback.
@@ -142,7 +144,7 @@ async def run_install(
             progress=progress,
         )
 
-        return await orchestrator.install(names)
+        return await orchestrator.install(names, old_kegs)
 
 
 async def run_upgrade(

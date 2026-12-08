@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from brewery.core.config import BreweryENV
 from brewery.core.decorators import log_operation
-from brewery.core.deps import runtime_closure
-from brewery.core.models import Notes, Package, PackageKind
+from brewery.core.deps import outdated_group, runtime_closure
+from brewery.core.models import Notes, Package, PackageKind, PackageStatus
 from brewery.core.repo import Repository
 from brewery.core.shell import run_brew
 from brewery.providers import brew
@@ -41,10 +42,67 @@ def _casks(repo: Repository, names: list[str], kind: PackageKind | None) -> list
     return names if kind == PackageKind.CASK else []
 
 
-def extra_installs(
+def _dep_upgrades(repo: Repository, formulae: list[str]) -> tuple[list[Package], Notes]:
+    """The installed formulae that installing `formulae` would upgrade.
+
+    A new formula's bottle is built against current deps, so each outdated installed
+    dep moves with it, and so do that dep's own outdated links; a pin among them holds
+    the formula back; a formula already installed pours nothing.
+
+    Args:
+        repo: The data facade, for the catalog and installed state.
+        formulae: The formula names the caller asked for.
+
+    Returns:
+        Tuple of (the formulae to upgrade, a (name, reason) failure per held name).
+    """
+    by_name = {
+        p.name: p for p in repo.cache_mgr.installed_packages(PackageKind.FORMULA)
+    }
+    upgrades: dict[str, Package] = {}
+    held: Notes = []
+
+    for name in formulae:
+        canonical = repo.catalog.resolve_alias(name)
+        if canonical in by_name:
+            continue
+
+        deps = runtime_closure(
+            [canonical],
+            repo.catalog.runtime_deps,
+            repo.catalog.resolve_alias,
+            include_roots=False,
+        )
+
+        stale = [
+            by_name[d]
+            for d in sorted(deps)
+            if d in by_name and PackageStatus.OUTDATED in by_name[d].status
+        ]
+
+        pins = {p.name for p in stale if PackageStatus.PINNED in p.status}
+        moving: list[Package] = []
+
+        for dep in stale:
+            if dep.name not in pins:
+                group, reached = outdated_group(by_name, dep)
+                pins.update(reached)
+                moving.extend(group)
+
+        if pins:
+            reason = f"needs pinned {', '.join(sorted(pins))} upgraded too - unpin to install"
+            held.append((name, reason))
+            continue
+
+        upgrades.update((p.name, p) for p in moving if p.path)
+
+    return list(upgrades.values()), held
+
+
+def install_extras(
     repo: Repository, names: list[str], kind: PackageKind | None = None
-) -> list[str]:
-    """The formula dependencies an install would add beyond the names given.
+) -> tuple[list[str], list[Package]]:
+    """What an install would do beyond the names given.
 
     Args:
         repo: The data facade, for the catalog and installed state.
@@ -52,20 +110,24 @@ def extra_installs(
         kind: The requested kind, or None to pick per name.
 
     Returns:
-        Sorted names of the missing runtime deps of the formulae among `names`.
+        Tuple of (sorted names of the missing runtime deps of the formulae among
+        `names`, the installed formulae it would upgrade).
     """
     casks = _casks(repo, names, kind)
     formulae = [n for n in names if n not in casks]
+
     deps = runtime_closure(
         formulae,
         repo.catalog.runtime_deps,
         repo.catalog.resolve_alias,
         include_roots=False,
     )
+
     installed = {p.name for p in repo.cache_mgr.installed_packages(PackageKind.FORMULA)}
     typed = {repo.catalog.resolve_alias(n) for n in formulae}
+    upgrades, _ = _dep_upgrades(repo, formulae)
 
-    return sorted(deps - installed - typed)
+    return sorted(deps - installed - typed), upgrades
 
 
 @log_operation(event_prefix="install_package", log_args=["names", "kind"])
@@ -108,6 +170,13 @@ async def install_packages(
     formulae = [n for n in names if n not in casks]
     caveats = [] if caveats is None else caveats
 
+    upgrades, held = _dep_upgrades(repo, formulae)
+    blocked = {n for n, _ in held}
+    names = [n for n in names if n not in blocked]
+    formulae = [n for n in formulae if n not in blocked]
+    old_kegs = {p.name: Path(p.path) for p in upgrades if p.path}
+    notes: dict[str, str] = {}
+
     if casks:
         # Any formulae run alongside, in the casks' display
         cask_notes = await install_casks(
@@ -118,13 +187,15 @@ async def install_packages(
             env=env,
             progress=progress,
             formulae=formulae,
+            old_kegs=old_kegs,
             caveats=caveats,
         )
         notes = dict(cask_notes)
 
-    else:
+    elif formulae:
         report = await run_install(
-            names,
+            formulae,
+            old_kegs=old_kegs,
             catalog=repo.catalog,
             cache_mgr=repo.cache_mgr,
             formula=formula,
@@ -150,4 +221,12 @@ async def install_packages(
         if keys[n] not in by_key
     ]
 
-    return installed, failures
+    # An upgrade that kept its old version failed
+    failures += [
+        (p.name, notes.get(p.name, "upgrade failed"))
+        for p in upgrades
+        if (post := by_key.get((p.name, PackageKind.FORMULA))) is None
+        or post.versions[:1] == p.versions[:1]
+    ]
+
+    return installed, failures + held

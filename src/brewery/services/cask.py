@@ -77,6 +77,7 @@ async def install_casks(
     env: BreweryENV | None = None,
     progress: ProgressPort | None = None,
     formulae: list[str] | None = None,
+    old_kegs: dict[str, Path] | None = None,
     caveats: Notes | None = None,
 ) -> Notes:
     """Install every named cask, natively where possible, the rest through brew.
@@ -99,6 +100,7 @@ async def install_casks(
         progress: Optional progress sink.
         formulae: Formulae requested with the casks, installed in the same run as
             the casks' formula dependencies.
+        old_kegs: Installed formulae the formula run upgrades -> current keg.
         caveats: The list to add a (token, text) caveat to, per cask leaving a step
             to the user; filled even when the run fails.
 
@@ -175,6 +177,7 @@ async def install_casks(
         formula_run = asyncio.create_task(
             _install_formulae(
                 [*dict.fromkeys([*(formulae or []), *formula_deps])],
+                old_kegs,
                 repo=repo,
                 formula=formula,
                 env=env,
@@ -492,6 +495,7 @@ def _blocked(row: CaskRow, done: set[str], failed_formulae: Collection[str]) -> 
 
 async def _install_formulae(
     names: list[str],
+    old_kegs: dict[str, Path] | None,
     *,
     repo: Repository,
     formula: PackageBackend,
@@ -502,6 +506,7 @@ async def _install_formulae(
 
     Args:
         names: The formula names.
+        old_kegs: Installed formulae to upgrade in the same run -> current keg.
         repo: The data facade.
         formula: Formula backend for the pipeline's brew fallback.
         env: Brewery environment.
@@ -516,6 +521,7 @@ async def _install_formulae(
     try:
         report = await run_install(
             names,
+            old_kegs=old_kegs,
             catalog=repo.catalog,
             cache_mgr=repo.cache_mgr,
             formula=formula,

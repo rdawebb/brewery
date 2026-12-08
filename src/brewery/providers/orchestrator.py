@@ -534,20 +534,27 @@ class Orchestrator:
         # slot; one at a time, as each build already runs make on every core
         self._build_sem = asyncio.Semaphore(1)
 
-    async def install(self, requested: list[str]) -> InstallReport:
+    async def install(
+        self, requested: list[str], old_kegs: dict[str, Path] | None = None
+    ) -> InstallReport:
         """Installs the requested formulae.
 
         Args:
             requested: The list of requested formulae.
+            old_kegs: Installed formulae to upgrade in the same run (outdated deps
+                of the requested ones, and their outdated links) -> current keg.
 
         Returns:
             InstallReport: The report on the installation outcome.
         """
         req = {self.catalog.resolve_alias(n) for n in requested}
-        closure = self._closure(req, include_roots=True)
-        to_install = {n for n in closure if not self.catalog.is_satisfied(n)}
+        old_kegs = old_kegs or {}
+        closure = self._closure(req | old_kegs.keys(), include_roots=True)
+        to_install = {
+            n for n in closure if n in old_kegs or not self.catalog.is_satisfied(n)
+        }
 
-        return await self._run_pipeline(to_install, req)
+        return await self._run_pipeline(to_install, req, old_kegs)
 
     async def upgrade(
         self, requested: list[str], old_kegs: dict[str, Path]

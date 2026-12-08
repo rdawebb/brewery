@@ -26,7 +26,7 @@ from brewery.cli.output import (
 from brewery.cli.progress import make_reporter
 from brewery.core.errors import AlreadyInstalledWarning
 from brewery.core.models import Notes, PackageKind
-from brewery.services.install import extra_installs, install_packages
+from brewery.services.install import install_extras, install_packages
 
 
 @app.command(aliases=["add"])
@@ -54,11 +54,18 @@ def install(
     label = f"{target.value}: " if target else ""
 
     with _repository() as repo:
-        extras = [] if yes else extra_installs(repo, names, target)
+        extras, upgrades = ([], []) if yes else install_extras(repo, names, target)
         if extras:
             print_result(
                 f"\n• Would also install {len(extras)} package(s)\n",
                 extras,
+                style="bold yellow",
+            )
+
+        if upgrades:
+            print_result(
+                f"\n• Would also upgrade {len(upgrades)} package(s)\n",
+                (f"{p.name} → {p.metadata.get('latest_version')}" for p in upgrades),
                 style="bold yellow",
             )
 

@@ -145,18 +145,24 @@ class TestInstall:
         assert calls == []
         assert "Cancelled" in result.output
 
-    def test_the_prompt_lists_the_deps_it_would_add(
+    def test_the_prompt_lists_the_deps_it_would_add_or_upgrade(
         self, run, installs, monkeypatch
     ) -> None:
         """Test that the missing deps an install pulls in are shown before asking."""
         installs(installed=[_pkg("wget")])
+        upgrades = [_pkg("openssl@3")]
+        upgrades[0].metadata["latest_version"] = "3.6.1"
         monkeypatch.setattr(
-            install_mod, "extra_installs", lambda repo, names, kind: ["libidn2"]
+            install_mod,
+            "install_extras",
+            lambda repo, names, kind: (["libidn2"], upgrades),
         )
 
         result = run(["install", "wget"], input="y\n")
 
         assert "Would also install 1 package(s)" in result.output
+        assert "Would also upgrade 1 package(s)" in result.output
+        assert "openssl@3 → 3.6.1" in result.output
         assert result.output.index("libidn2") < result.output.index("Install wget?")
 
     def test_accepting_the_prompt_proceeds(self, run, installs) -> None:

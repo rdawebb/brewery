@@ -51,11 +51,12 @@ class MockOrchestrator:
         self.upgraded_with: tuple | None = None
         self.report: InstallReport | None = None
 
-    async def install(self, names) -> InstallReport:
+    async def install(self, names, old_kegs=None) -> InstallReport:
         """Record the names and return a sentinel report.
 
         Args:
             names: The list of formula names to install.
+            old_kegs: Installed formulae upgraded in the same run.
 
         Returns:
             A report marking every name natively installed.

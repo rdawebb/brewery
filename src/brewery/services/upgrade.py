@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from brewery.core.config import BreweryENV
 from brewery.core.decorators import log_operation
+from brewery.core.deps import outdated_group
 from brewery.core.models import Notes, Package, PackageKind, PackageStatus
 from brewery.core.repo import Repository
 from brewery.core.shell import run_brew
@@ -109,48 +110,6 @@ def _drop_satisfied(targets: list[Package]) -> tuple[list[Package], list[Package
     return [p for p in targets if p.name not in skip], satisfied
 
 
-def _outdated_group(
-    by_name: dict[str, Package], root: Package
-) -> tuple[list[Package], list[str]]:
-    """The root plus the outdated formulae that upgrading it would break.
-
-    Its deps, since the new bottle is built against their current versions, and its
-    dependents, built against the version it leaves behind; receipt runtime deps are
-    transitive, so `deps` and `used_by` reach each closure; the loop picks up the
-    closures of what it adds.
-
-    Args:
-        by_name: Every installed formula, by name.
-        root: The formula target to start from.
-
-    Returns:
-        Tuple of (the group, root first; the pinned outdated formulae it reached).
-    """
-    group: dict[str, Package] = {root.name: root}
-    pins: set[str] = set()
-    queue = [root]
-
-    while queue:
-        pkg = queue.pop()
-        for name in (*(d.name for d in pkg.deps), *pkg.used_by):
-            # A receipt names a tapped dep in full, as fs_state's `used_by` allows for
-            link = by_name.get(name) or by_name.get(name.rsplit("/", 1)[-1])
-            if link is None or link.name in group or link.name in pins:
-                continue
-
-            if PackageStatus.OUTDATED not in link.status:
-                continue
-
-            if PackageStatus.PINNED in link.status:
-                pins.add(link.name)
-                continue
-
-            group[link.name] = link
-            queue.append(link)
-
-    return list(group.values()), sorted(pins)
-
-
 def _with_outdated_links(
     installed: list[Package], targets: list[Package]
 ) -> tuple[list[Package], Notes]:
@@ -176,7 +135,7 @@ def _with_outdated_links(
             kept.setdefault(target.name, target)
             continue
 
-        group, pins = _outdated_group(by_name, target)
+        group, pins = outdated_group(by_name, target)
         if pins:
             held.append(
                 (
