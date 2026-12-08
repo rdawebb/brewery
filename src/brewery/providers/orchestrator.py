@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Protocol
 
 from brewery.core.catalog.parser import platform_tag
+from brewery.core.deps import runtime_closure
 from brewery.core.errors import (
     CellarError,
     DownloadError,
@@ -666,34 +667,13 @@ class Orchestrator:
         return report
 
     def _closure(self, names: Iterable[str], *, include_roots: bool) -> set[str]:
-        """The transitive runtime-dependency closure of `names`.
-
-        Args:
-            names: The formula names to walk from; aliases are resolved.
-            include_roots: Whether the roots themselves are part of the result.
-                When False a root still appears if it is genuinely its own
-                transitive dependency.
-
-        Returns:
-            The set of canonical names in the closure.
-        """
-        roots = [self.catalog.resolve_alias(n) for n in names]
-        stack = (
-            list(roots)
-            if include_roots
-            else [d for r in roots for d in self.catalog.runtime_deps(r)]
+        """The transitive runtime-dependency closure of `names`; see `runtime_closure`."""
+        return runtime_closure(
+            names,
+            self.catalog.runtime_deps,
+            self.catalog.resolve_alias,
+            include_roots=include_roots,
         )
-
-        seen: set[str] = set()
-        while stack:
-            name = self.catalog.resolve_alias(stack.pop())
-            if name in seen:
-                continue
-
-            seen.add(name)
-            stack.extend(self.catalog.runtime_deps(name))
-
-        return seen
 
     def _runtime_dep_entries(self, name: str) -> list[RuntimeDependency]:
         """Receipt `runtime_dependencies` built from the installed closure.

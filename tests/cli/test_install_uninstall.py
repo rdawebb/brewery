@@ -145,6 +145,20 @@ class TestInstall:
         assert calls == []
         assert "Cancelled" in result.output
 
+    def test_the_prompt_lists_the_deps_it_would_add(
+        self, run, installs, monkeypatch
+    ) -> None:
+        """Test that the missing deps an install pulls in are shown before asking."""
+        installs(installed=[_pkg("wget")])
+        monkeypatch.setattr(
+            install_mod, "extra_installs", lambda repo, names, kind: ["libidn2"]
+        )
+
+        result = run(["install", "wget"], input="y\n")
+
+        assert "Would also install 1 package(s)" in result.output
+        assert result.output.index("libidn2") < result.output.index("Install wget?")
+
     def test_accepting_the_prompt_proceeds(self, run, installs) -> None:
         """Test that answering yes reaches the service."""
         calls = installs(installed=[_pkg("wget")])

@@ -27,7 +27,7 @@ from brewery.cli.output import (
 from brewery.cli.progress import make_reporter
 from brewery.core.errors import PinnedPackageWarning
 from brewery.core.models import Notes, Package, PackageKind
-from brewery.services.upgrade import upgrade_packages
+from brewery.services.upgrade import select_upgrade, upgrade_packages
 
 
 @app.command(aliases=["u", "up"])
@@ -65,6 +65,17 @@ def upgrade(
             sys.stdout.write("\n")
 
         elif names:
+            # The outdated formulae linked to the named ones go too
+            targets, *_ = select_upgrade(repo, names, kind)
+            typed = {repo.catalog.resolve_alias(n) for n in names}
+            extras = [p for p in targets if p.name not in typed]
+            if extras:
+                print_result(
+                    f"\n• Would also upgrade {len(extras)} package(s)\n",
+                    (f"{p.name} → {p.metadata.get('latest_version')}" for p in extras),
+                    style="bold yellow",
+                )
+
             if not confirm_or_cancel(f"Upgrade: {', '.join(names)}?", yes=False):
                 return
 

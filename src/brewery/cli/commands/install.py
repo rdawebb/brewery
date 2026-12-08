@@ -26,7 +26,7 @@ from brewery.cli.output import (
 from brewery.cli.progress import make_reporter
 from brewery.core.errors import AlreadyInstalledWarning
 from brewery.core.models import Notes, PackageKind
-from brewery.services.install import install_packages
+from brewery.services.install import extra_installs, install_packages
 
 
 @app.command(aliases=["add"])
@@ -53,12 +53,20 @@ def install(
     target: PackageKind | None = kind_from_flags(formula, cask)
     label = f"{target.value}: " if target else ""
 
-    if not confirm_or_cancel(
-        f"Install {label}{', '.join(names)}?", yes=yes, default=True
-    ):
-        return
-
     with _repository() as repo:
+        extras = [] if yes else extra_installs(repo, names, target)
+        if extras:
+            print_result(
+                f"\n• Would also install {len(extras)} package(s)\n",
+                extras,
+                style="bold yellow",
+            )
+
+        if not confirm_or_cancel(
+            f"Install {label}{', '.join(names)}?", yes=yes, default=True
+        ):
+            return
+
         reporter = make_reporter(console)
         caveats: Notes = []
         try:

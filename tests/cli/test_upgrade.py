@@ -125,6 +125,25 @@ class TestPromptBranches:
         assert "Upgrade: wget?" in result.output
         assert calls[0]["names"] == ["wget"]
 
+    def test_named_upgrade_lists_the_linked_formulae_it_adds(
+        self, run, upgrades, monkeypatch
+    ) -> None:
+        """Test that the outdated formulae a named upgrade pulls in show before asking."""
+        upgrades(upgraded=[_pkg("rust"), _pkg("llvm")])
+        targets = [_pkg("rust", latest="1.100.1"), _pkg("llvm", latest="23.1.7_1")]
+        monkeypatch.setattr(
+            upgrade_mod,
+            "select_upgrade",
+            lambda repo, names, kind: (targets, [], [], []),
+        )
+
+        result = run(["upgrade", "rust"], input="y\n")
+
+        assert "Would also upgrade 1 package(s)" in result.output
+        assert "llvm → 23.1.7_1" in result.output
+        assert "rust →" not in result.output
+        assert result.output.index("llvm") < result.output.index("Upgrade: rust?")
+
     def test_declining_a_named_upgrade_does_nothing(self, run, upgrades) -> None:
         """Test that answering no to a named upgrade never reaches the service."""
         calls = upgrades()

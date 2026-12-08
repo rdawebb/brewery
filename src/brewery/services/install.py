@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from brewery.core.config import BreweryENV
 from brewery.core.decorators import log_operation
+from brewery.core.deps import runtime_closure
 from brewery.core.models import Notes, Package, PackageKind
 from brewery.core.repo import Repository
 from brewery.core.shell import run_brew
@@ -16,6 +17,55 @@ from brewery.services.cask import install_casks
 
 if TYPE_CHECKING:
     from brewery.providers.orchestrator import ProgressPort
+
+
+def _casks(repo: Repository, names: list[str], kind: PackageKind | None) -> list[str]:
+    """The names to install as casks: all with --cask, those without a formula if unset.
+
+    Args:
+        repo: The data facade, for catalog lookups.
+        names: The names the caller asked for.
+        kind: The requested kind, or None to pick per name.
+
+    Returns:
+        The cask names, in the order given.
+    """
+    if kind is None:
+        return [
+            n
+            for n in names
+            if repo.catalog.get_formula(repo.catalog.resolve_alias(n)) is None
+            and repo.catalog.get_cask(n) is not None
+        ]
+
+    return names if kind == PackageKind.CASK else []
+
+
+def extra_installs(
+    repo: Repository, names: list[str], kind: PackageKind | None = None
+) -> list[str]:
+    """The formula dependencies an install would add beyond the names given.
+
+    Args:
+        repo: The data facade, for the catalog and installed state.
+        names: The names the caller asked for.
+        kind: The requested kind, or None to pick per name.
+
+    Returns:
+        Sorted names of the missing runtime deps of the formulae among `names`.
+    """
+    casks = _casks(repo, names, kind)
+    formulae = [n for n in names if n not in casks]
+    deps = runtime_closure(
+        formulae,
+        repo.catalog.runtime_deps,
+        repo.catalog.resolve_alias,
+        include_roots=False,
+    )
+    installed = {p.name for p in repo.cache_mgr.installed_packages(PackageKind.FORMULA)}
+    typed = {repo.catalog.resolve_alias(n) for n in formulae}
+
+    return sorted(deps - installed - typed)
 
 
 @log_operation(event_prefix="install_package", log_args=["names", "kind"])
@@ -54,15 +104,7 @@ async def install_packages(
     Raises:
         BrewCommandError: Propagated from provider.
     """
-    casks = names if kind == PackageKind.CASK else []
-    if kind is None:
-        casks = [
-            n
-            for n in names
-            if repo.catalog.get_formula(repo.catalog.resolve_alias(n)) is None
-            and repo.catalog.get_cask(n) is not None
-        ]
-
+    casks = _casks(repo, names, kind)
     formulae = [n for n in names if n not in casks]
     caveats = [] if caveats is None else caveats
 

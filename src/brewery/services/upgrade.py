@@ -319,6 +319,33 @@ def _classify_outcome(
     return upgraded, current
 
 
+def select_upgrade(
+    repo: Repository,
+    names: list[str] | None = None,
+    kind: PackageKind | None = None,
+    greedy: bool = False,
+) -> tuple[list[Package], list[Package], Notes, Notes]:
+    """Preview what an upgrade would do: shared by the prompt and the run.
+
+    Args:
+        repo: The data facade to read installed state and aliases through.
+        names: Explicit targets, or None for "everything outdated".
+        kind: The kind to keep, or None for both.
+        greedy: With no names, also upgrade casks that update themselves.
+
+    Returns:
+        Tuple of (targets, already-current packages, advisories, failures); targets
+        include the outdated formulae linked to the named ones.
+    """
+    installed: list[Package] = repo.cache_mgr.installed_packages()
+    targets, satisfied, advisories, failures = _select_targets(
+        repo, installed, names, greedy
+    )
+    targets, satisfied = _filter_kind(targets, satisfied, kind)
+
+    return targets, satisfied, advisories, failures
+
+
 @log_operation(event_prefix="upgrade_packages", log_args=["names", "kind"])
 async def upgrade_packages(
     repo: Repository,
@@ -356,12 +383,7 @@ async def upgrade_packages(
     Raises:
         BrewCommandError: Propagated from provider.
     """
-    installed: list[Package] = repo.cache_mgr.installed_packages()
-    targets, satisfied, advisories, failures = _select_targets(
-        repo, installed, names, greedy
-    )
-
-    targets, satisfied = _filter_kind(targets, satisfied, kind)
+    targets, satisfied, advisories, failures = select_upgrade(repo, names, kind, greedy)
 
     formula_names = [p.name for p in targets if p.kind == PackageKind.FORMULA]
     cask_names = [p.name for p in targets if p.kind == PackageKind.CASK]
