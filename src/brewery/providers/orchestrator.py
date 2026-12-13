@@ -535,7 +535,10 @@ class Orchestrator:
         self._build_sem = asyncio.Semaphore(1)
 
     async def install(
-        self, requested: list[str], old_kegs: dict[str, Path] | None = None
+        self,
+        requested: list[str],
+        old_kegs: dict[str, Path] | None = None,
+        deps: Iterable[str] = (),
     ) -> InstallReport:
         """Installs the requested formulae.
 
@@ -543,13 +546,15 @@ class Orchestrator:
             requested: The list of requested formulae.
             old_kegs: Installed formulae to upgrade in the same run (outdated deps
                 of the requested ones, and their outdated links) -> current keg.
+            deps: Formulae to install as dependencies, not on request: a cask's
+                `depends_on formula`.
 
         Returns:
             InstallReport: The report on the installation outcome.
         """
         req = {self.catalog.resolve_alias(n) for n in requested}
         old_kegs = old_kegs or {}
-        closure = self._closure(req | old_kegs.keys(), include_roots=True)
+        closure = self._closure([*req, *deps, *old_kegs], include_roots=True)
         to_install = {
             n for n in closure if n in old_kegs or not self.catalog.is_satisfied(n)
         }

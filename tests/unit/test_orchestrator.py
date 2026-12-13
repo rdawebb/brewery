@@ -969,7 +969,7 @@ class TestUpgradeForceGate:
 class TestUpgradeOnRequest:
     """installed_on_request is inherited from the superseded keg's receipt."""
 
-    def _capture_orch(self, monkeypatch, captured) -> Orchestrator:
+    def _capture_orch(self, monkeypatch, captured, satisfied=("wget",)) -> Orchestrator:
         """Capture the on_request value and return a dummy _NativeResult."""
 
         def cap_native(
@@ -995,7 +995,7 @@ class TestUpgradeOnRequest:
             return _NativeResult(stage=None, dest=Path("/d"))
 
         cat = MockCatalogPort(
-            {"wget": MockFormula("wget")}, {"wget": []}, satisfied={"wget"}
+            {"wget": MockFormula("wget")}, {"wget": []}, satisfied=satisfied
         )
         o = Orchestrator(
             catalog=cat,
@@ -1007,6 +1007,13 @@ class TestUpgradeOnRequest:
         o._native_install = cap_native
 
         return o
+
+    async def test_deps_install_not_on_request(self, monkeypatch) -> None:
+        """Test a formula installed as a cask's dependency isn't marked on request."""
+        captured: dict = {}
+        o = self._capture_orch(monkeypatch, captured, satisfied=())
+        await o.install([], deps=["wget"])
+        assert captured["on_request"] is False
 
     async def test_inherits_false_even_when_named(self, monkeypatch) -> None:
         """Test dependency-installed formula upgraded by name stays not-on-request."""

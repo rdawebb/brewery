@@ -4,10 +4,24 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
+from brewery.core.host import Platform
 from brewery.core.models import Dependency, Package, PackageKind, PackageStatus
-from brewery.services.install import _dep_upgrades
+from brewery.services import cask, install
+from brewery.services.cask import cask_formulae
+from brewery.services.install import _dep_upgrades, install_extras
 
 OUTDATED = PackageStatus.OUTDATED
+
+
+@pytest.fixture(autouse=True)
+def _macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the host to macOS 14, where casks install natively, whatever runs this."""
+    monkeypatch.setattr(
+        cask, "current_platform", lambda: Platform("arm64", "macos", 14)
+    )
+    monkeypatch.delenv("HOMEBREW_CASK_OPTS", raising=False)
 
 
 def _formula(
@@ -37,22 +51,47 @@ def _formula(
     )
 
 
-def _repo(catalog_deps: dict[str, list[str]], installed: list[Package]):
+def _repo(
+    catalog_deps: dict[str, list[str]],
+    installed: list[Package],
+    casks: dict[str, dict] | None = None,
+    brew: tuple[str, ...] = (),
+):
     """Helper: a repo stand-in with a catalog dep graph and an installed set.
 
     Args:
         catalog_deps: Each formula's direct runtime deps in the catalog.
-        installed: The installed formulae.
+        installed: The installed packages.
+        casks: Each catalog cask's `depends_on`.
+        brew: The casks with no download, which go to brew.
 
     Returns:
-        An object with the `catalog` and `cache_mgr` reads `_dep_upgrades` makes.
+        An object with the `catalog` and `cache_mgr` reads the helpers make.
     """
+    rows = {
+        t: SimpleNamespace(
+            depends_on=d,
+            url=None if t in brew else "https://example.com/a.dmg",
+            version="1.0",
+            sha256="0" * 64,
+            container=None,
+            url_specs=None,
+            language_variations=None,
+            artifacts=[],
+        )
+        for t, d in (casks or {}).items()
+    }
     return SimpleNamespace(
         catalog=SimpleNamespace(
             resolve_alias=lambda n: n,
             runtime_deps=lambda n: catalog_deps.get(n, []),
+            get_cask=rows.get,
         ),
-        cache_mgr=SimpleNamespace(installed_packages=lambda kind=None: installed),
+        cache_mgr=SimpleNamespace(
+            installed_packages=lambda kind=None: [
+                p for p in installed if kind is None or p.kind == kind
+            ]
+        ),
     )
 
 
@@ -67,11 +106,133 @@ def test_installing_upgrades_outdated_deps_and_their_links() -> None:
     llvm = _formula("llvm", OUTDATED, deps=("z3",))
     installed = [z3, llvm, _formula("pkgconf"), _formula("wget", deps=("z3",))]
 
-    upgrades, held = _dep_upgrades(_repo(catalog, installed), ["rust", "wget"])
+    upgrades, held = _dep_upgrades(
+        _repo(catalog, installed), {"rust": ["rust"], "wget": ["wget"]}
+    )
     assert {p.name for p in upgrades} == {"z3", "llvm"}
     assert held == []
 
     llvm.status |= PackageStatus.PINNED
-    upgrades, held = _dep_upgrades(_repo(catalog, installed), ["rust"])
+    upgrades, held = _dep_upgrades(_repo(catalog, installed), {"rust": ["rust"]})
     assert upgrades == []
     assert held == [("rust", "needs pinned llvm upgraded too - unpin to install")]
+
+
+def test_a_casks_formula_deps_upgrade_their_outdated_deps() -> None:
+    """Test that a cask's formulae, via the casks it depends on, move outdated deps.
+
+    app depends on cask helper, which needs formula tool; tool needs outdated z3,
+    so z3 moves; an installed cask, and the formula it needs, move nothing.
+    """
+    catalog = {"tool": ["z3"], "old": ["z3"]}
+    casks = {
+        "app": {"cask": ["helper"]},
+        "helper": {"formula": ["tool"]},
+        "done": {"formula": ["old"]},
+    }
+    installed = [
+        _formula("z3", OUTDATED),
+        Package(name="done", kind=PackageKind.CASK),
+    ]
+    repo = _repo(catalog, installed, casks)
+
+    needs = cask_formulae(repo, ["app", "done"])[0]
+    assert needs == {"app": ["tool"], "done": []}
+
+    upgrades, held = _dep_upgrades(repo, needs)
+    assert [p.name for p in upgrades] == ["z3"]
+    assert held == []
+
+
+def test_a_cask_failing_a_host_requirement_pours_nothing() -> None:
+    """Test that a cask needing a newer macOS, itself or via a cask dep, moves nothing.
+
+    install_casks leaves both alone, so their formulae's outdated deps stay put.
+    """
+    casks = {
+        "new": {"formula": ["tool"], "macos": {">=": ["99"]}},
+        "app": {"cask": ["new"], "formula": ["other"]},
+    }
+    repo = _repo({"tool": ["z3"], "other": ["z3"]}, [_formula("z3", OUTDATED)], casks)
+
+    needs = cask_formulae(repo, ["new", "app"])[0]
+    assert needs == {"new": [], "app": []}
+    assert _dep_upgrades(repo, needs) == ([], [])
+
+
+def test_a_native_cask_below_one_failing_a_host_requirement_still_pours() -> None:
+    """Test that a cask under one needing a newer macOS still pours its formulae.
+
+    app depends on mid, which needs macOS 99, so neither installs; mid's dependency
+    base still installs natively, so its formula tool is poured.
+    """
+    casks = {
+        "app": {"cask": ["mid"], "formula": ["other"]},
+        "mid": {"cask": ["base"], "macos": {">=": ["99"]}},
+        "base": {"formula": ["tool"]},
+    }
+    repo = _repo({}, [], casks)
+
+    assert cask_formulae(repo, ["app"])[0] == {"app": ["tool"]}
+
+
+def test_a_cask_going_to_brew_pours_nothing_itself() -> None:
+    """Test that a cask brew installs leaves its formulae to brew, not its cask deps'.
+
+    app has no download, so brew installs it and tool; its native cask dep helper
+    still needs other poured.
+    """
+    casks = {
+        "app": {"cask": ["helper"], "formula": ["tool"]},
+        "helper": {"formula": ["other"]},
+    }
+    repo = _repo({}, [], casks, brew=("app",))
+
+    assert cask_formulae(repo, ["app"])[0] == {"app": ["other"]}
+
+
+def test_preview_leaves_out_what_a_pin_holds_back() -> None:
+    """Test that the preview drops the formulae of a cask a pinned dep holds back.
+
+    app needs tool, which needs outdated z3 and missing lib; z3's dependent llvm is
+    outdated too, so both would move, until llvm is pinned and app pours nothing.
+    """
+    z3 = _formula("z3", OUTDATED, used_by=("llvm",))
+    llvm = _formula("llvm", OUTDATED, deps=("z3",))
+    repo = _repo({"tool": ["z3", "lib"]}, [z3, llvm], {"app": {"formula": ["tool"]}})
+
+    extras, upgrades = install_extras(repo, ["app"], PackageKind.CASK)
+    assert extras == ["lib", "tool"]
+    assert {p.name for p in upgrades} == {"z3", "llvm"}
+
+    llvm.status |= PackageStatus.PINNED
+    assert install_extras(repo, ["app"], PackageKind.CASK) == ([], [])
+
+
+async def test_casks_reuse_the_plan_unless_a_pin_holds_one_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that install_casks gets the preview's plan, but not once a cask is held.
+
+    app needs tool, which needs outdated z3, whose dependent llvm is outdated too; a
+    pin on llvm holds app back, so the plan, which still has app, is dropped.
+    """
+    seen: dict = {}
+
+    async def fake_install_casks(names: list[str], **kw) -> list:
+        seen.update(names=names, plan=kw["plan"])
+        return []
+
+    monkeypatch.setattr(install, "install_casks", fake_install_casks)
+    z3 = _formula("z3", OUTDATED, used_by=("llvm",))
+    llvm = _formula("llvm", OUTDATED, deps=("z3",))
+    repo = _repo({"tool": ["z3"]}, [z3, llvm], {"app": {"formula": ["tool"]}, "ok": {}})
+    repo.cache_mgr.invalidate = lambda: None
+
+    await install.install_packages(repo, ["app", "ok"], kind=PackageKind.CASK)
+    assert seen["names"] == ["app", "ok"]
+    assert seen["plan"] is not None
+
+    llvm.status |= PackageStatus.PINNED
+    await install.install_packages(repo, ["app", "ok"], kind=PackageKind.CASK)
+    assert seen == {"names": ["ok"], "plan": None}
