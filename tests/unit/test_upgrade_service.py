@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
 from brewery.core.models import Dependency, Package, PackageKind, PackageStatus
-from brewery.services.upgrade import _with_outdated_links
+from brewery.services import upgrade
+from brewery.services.upgrade import _with_outdated_links, upgrade_builds
 
 OUTDATED = PackageStatus.OUTDATED
 
@@ -76,3 +79,13 @@ def test_target_linked_to_a_pin_is_held_back() -> None:
     targets, held = _with_outdated_links(installed, [rust])
     assert targets == []
     assert [name for name, _ in held] == ["rust"]
+
+
+def test_build_preview_selects_nothing_unless_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that a host or setting that never asks skips the dependency walk."""
+    monkeypatch.setattr(upgrade, "asks_to_build", lambda: False)
+    wget = _formula("wget", OUTDATED)
+
+    assert upgrade_builds(object(), [wget]) == []  # ty: ignore[invalid-argument-type]

@@ -16,7 +16,10 @@ from brewery.core.errors import (
     BrewCommandError,
     PinnedPackageWarning,
 )
+from brewery.core.host import Platform
 from brewery.core.models import Package, PackageKind
+from brewery.core.settings import BottleSettings, IntelSettings, Settings
+from brewery.providers import pipeline
 from brewery.providers.install_adapters import BrewAdapter, CatalogAdapter
 
 pytestmark = pytest.mark.asyncio
@@ -415,3 +418,39 @@ class TestRepoBottle:
         assert fr is not None
         assert fr.bottle_url == official
         assert adapter.repo_tab(_CMAKE_SHA) is None
+
+    @pytest.mark.parametrize(
+        ("platform", "choice", "builds"),
+        [
+            (Platform("amd64", "macos", macos_major=15), "prompt", ["zlib"]),
+            (Platform("amd64", "macos", macos_major=15), "always", []),
+            (Platform("amd64", "macos", macos_major=15), "never", []),
+            (Platform("arm64", "macos", macos_major=15), "prompt", []),
+        ],
+    )
+    async def test_source_builds_lists_what_no_bottle_covers(
+        self, catalog, monkeypatch, platform, choice, builds
+    ) -> None:
+        """Test that only an Intel Mac set to ask lists builds, a repo bottle aside."""
+        catalog.write_formulae(
+            [
+                formula_dict("cmake", version="4.5.1"),  # Poured from the repo
+                formula_dict("zlib"),
+                formula_dict("wget", bottle_url="https://x", bottle_sha256="abc"),
+            ],
+            [],
+            [],
+        )
+        monkeypatch.setattr(pipeline, "current_platform", lambda: platform)
+        settings = Settings(
+            bottles=BottleSettings(repo_url="https://x"),
+            intel=IntelSettings(build_from_source=choice),
+        )
+        monkeypatch.setattr(pipeline, "load_settings", lambda: settings)
+
+        names = ["cmake", "zlib", "wget", "unknown"]
+
+        assert (
+            pipeline.source_builds(names, catalog=catalog, cache_mgr=MockCacheMgr())
+            == builds
+        )

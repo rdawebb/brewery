@@ -8,6 +8,7 @@ import pytest
 
 from brewery.core.host import Platform
 from brewery.core.models import Dependency, Package, PackageKind, PackageStatus
+from brewery.providers import pipeline
 from brewery.services import cask, install
 from brewery.services.cask import cask_formulae
 from brewery.services.install import _dep_upgrades, install_extras
@@ -17,10 +18,11 @@ OUTDATED = PackageStatus.OUTDATED
 
 @pytest.fixture(autouse=True)
 def _macos(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the host to macOS 14, where casks install natively, whatever runs this."""
-    monkeypatch.setattr(
-        cask, "current_platform", lambda: Platform("arm64", "macos", 14)
-    )
+    """Pin the host to arm macOS 14: casks install natively, nothing asks to build."""
+    for mod in (cask, pipeline):
+        monkeypatch.setattr(
+            mod, "current_platform", lambda: Platform("arm64", "macos", 14)
+        )
     monkeypatch.delenv("HOMEBREW_CASK_OPTS", raising=False)
 
 
@@ -201,12 +203,12 @@ def test_preview_leaves_out_what_a_pin_holds_back() -> None:
     llvm = _formula("llvm", OUTDATED, deps=("z3",))
     repo = _repo({"tool": ["z3", "lib"]}, [z3, llvm], {"app": {"formula": ["tool"]}})
 
-    extras, upgrades = install_extras(repo, ["app"], PackageKind.CASK)
+    extras, upgrades, _ = install_extras(repo, ["app"], PackageKind.CASK)
     assert extras == ["lib", "tool"]
     assert {p.name for p in upgrades} == {"z3", "llvm"}
 
     llvm.status |= PackageStatus.PINNED
-    assert install_extras(repo, ["app"], PackageKind.CASK) == ([], [])
+    assert install_extras(repo, ["app"], PackageKind.CASK) == ([], [], [])
 
 
 async def test_casks_reuse_the_plan_unless_a_pin_holds_one_back(

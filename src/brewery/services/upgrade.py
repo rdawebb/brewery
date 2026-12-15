@@ -8,13 +8,13 @@ from typing import TYPE_CHECKING
 
 from brewery.core.config import BreweryENV
 from brewery.core.decorators import log_operation
-from brewery.core.deps import outdated_group
+from brewery.core.deps import outdated_group, runtime_closure
 from brewery.core.models import Notes, Package, PackageKind, PackageStatus
 from brewery.core.repo import Repository
 from brewery.core.shell import run_brew
 from brewery.providers import brew
 from brewery.providers.base import PackageBackend
-from brewery.providers.pipeline import run_upgrade
+from brewery.providers.pipeline import asks_to_build, run_upgrade, source_builds
 from brewery.services.cask import upgrade_casks
 
 if TYPE_CHECKING:
@@ -305,6 +305,37 @@ def select_upgrade(
     return targets, satisfied, advisories, failures
 
 
+def upgrade_builds(repo: Repository, targets: list[Package]) -> list[str]:
+    """Formulae (and deps) that would be built when upgrading `targets`.
+
+    Walks nothing unless `asks_to_build`, so other hosts and settings skip it.
+
+    Args:
+        repo: The data facade, for the catalog and installed state.
+        targets: The packages selected for upgrade, from `select_upgrade`.
+
+    Returns:
+        The names that would build, sorted: targets and the deps they'd add.
+    """
+    if not asks_to_build():
+        return []
+
+    formulae = [p.name for p in targets if p.kind == PackageKind.FORMULA]
+    installed = {p.name for p in repo.cache_mgr.installed_packages(PackageKind.FORMULA)}
+    deps = runtime_closure(
+        formulae,
+        repo.catalog.runtime_deps,
+        repo.catalog.resolve_alias,
+        include_roots=False,
+    )
+
+    return source_builds(
+        [*formulae, *(deps - installed)],
+        catalog=repo.catalog,
+        cache_mgr=repo.cache_mgr,
+    )
+
+
 @log_operation(event_prefix="upgrade_packages", log_args=["names", "kind"])
 async def upgrade_packages(
     repo: Repository,
@@ -317,6 +348,8 @@ async def upgrade_packages(
     cask: PackageBackend = brew.cask_backend,
     progress: ProgressPort | None = None,
     caveats: Notes | None = None,
+    build: bool | None = None,
+    selected: tuple[list[Package], list[Package], Notes, Notes] | None = None,
 ) -> UpgradeOutcome:
     """Upgrade packages and report upgraded, up-to-date, advisories, failures.
 
@@ -334,6 +367,9 @@ async def upgrade_packages(
         progress: Optional progress sink for the native pipeline.
         caveats: The list to add (name, text) caveats to, steps left to the user;
             filled even when the run fails.
+        build: Whether the user agreed to build from source under `prompt`, or None
+            when nothing asked; declined, those formulae and their dependents fail.
+        selected: What `select_upgrade` chose for the prompt.
 
     Returns:
         Tuple of (upgraded packages, already up-to-date packages, (name, reason)
@@ -342,7 +378,9 @@ async def upgrade_packages(
     Raises:
         BrewCommandError: Propagated from provider.
     """
-    targets, satisfied, advisories, failures = select_upgrade(repo, names, kind, greedy)
+    targets, satisfied, advisories, failures = selected or select_upgrade(
+        repo, names, kind, greedy
+    )
 
     formula_names = [p.name for p in targets if p.kind == PackageKind.FORMULA]
     cask_names = [p.name for p in targets if p.kind == PackageKind.CASK]
@@ -363,6 +401,7 @@ async def upgrade_packages(
                 run_brew=run_brew,
                 env=env,
                 progress=progress,
+                build=build,
             )
         )
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import threading
 from pathlib import Path
 
@@ -531,23 +532,37 @@ class TestFallbackPaths:
         assert report.outcomes["x"] is Outcome.FAILED
         assert brew.calls == []
         assert "no bottle for" in report.errors["x"]
-        assert "intel.build_from_source always" in report.errors["x"]
+        assert "intel.build_from_source prompt/always" in report.errors["x"]
+
+    async def test_unbottled_note_takes_the_configured_hint(self) -> None:
+        """Tests that an unbottled formula's note ends with the config's build hint."""
+        cat = MockCatalogPort({"x": MockFormula("x", has_bottle=False)}, {"x": []})
+        cfg = dataclasses.replace(CFG, build_hint="build declined")
+        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={}, cfg=cfg)
+        report = await o.install(["x"])
+
+        assert report.outcomes["x"] is Outcome.FAILED
+        assert report.errors["x"].endswith(" - build declined")
 
     async def test_unbottled_dependency_skips_its_dependent(self) -> None:
-        """Tests that an unbottled dependency stops its dependents too."""
-        deps = {"app": ["nobottle"], "nobottle": []}
+        """Tests that an unbottled dependency stops its dependents, undownloaded."""
+        deps = {"top": ["app"], "app": ["nobottle"], "nobottle": []}
         cat = MockCatalogPort(
             {
+                "top": MockFormula("top"),
                 "app": MockFormula("app"),
                 "nobottle": MockFormula("nobottle", has_bottle=False),
             },
             deps,
         )
-        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={})
-        report = await o.install(["app"])
+        dl = MockDownloader()
+        o = _make(cat, dl, MockTab(), MockBrew(), native={})
+        report = await o.install(["top"])
 
         assert report.outcomes["nobottle"] is Outcome.FAILED
         assert report.outcomes["app"] is Outcome.SKIPPED_DEP_FAILED
+        assert report.outcomes["top"] is Outcome.SKIPPED_DEP_FAILED
+        assert dl.done_order == []  # Doomed dependents never download
 
     async def test_unbottled_upgrade_target_fails_without_brew_upgrade(self) -> None:
         """Tests that the upgrade path does not hand an unbottled target to brew."""

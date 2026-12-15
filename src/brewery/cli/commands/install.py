@@ -16,6 +16,7 @@ from brewery.cli.context import (
 )
 from brewery.cli.error_formatting import CommandFailed, command_error
 from brewery.cli.output import (
+    confirm_builds,
     confirm_or_cancel,
     pkg_line,
     print_caveats,
@@ -54,7 +55,10 @@ def install(
     label = f"{target.value}: " if target else ""
 
     with _repository() as repo:
-        extras, upgrades = ([], []) if yes else install_extras(repo, names, target)
+        extras, upgrades, builds = (
+            ([], [], []) if yes else install_extras(repo, names, target)
+        )
+
         if extras:
             print_result(
                 f"\n• Would also install {len(extras)} package(s)\n",
@@ -74,13 +78,20 @@ def install(
         ):
             return
 
+        build = confirm_builds(builds, yes=yes)
         reporter = make_reporter(console)
         caveats: Notes = []
+
         try:
             with sudo_prompts(reporter):
                 installed, failures = run_async(
                     coro=install_packages(
-                        repo, names, target, progress=reporter, caveats=caveats
+                        repo,
+                        names,
+                        target,
+                        progress=reporter,
+                        caveats=caveats,
+                        build=build,
                     )
                 )
 

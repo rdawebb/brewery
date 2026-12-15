@@ -344,6 +344,8 @@ class _NullProgress:
 
 NULL_PROGRESS: ProgressPort = _NullProgress()
 
+BUILD_CMD = "brewery config set intel.build_from_source"
+
 
 @dataclass(frozen=True)
 class InstallConfig:
@@ -354,6 +356,8 @@ class InstallConfig:
     api_path: str  # source.path in the receipt, e.g. <cache>/api/formula.jws.json
     staging_root: Path | None = None  # Defaults to <prefix>/var/homebrew/.staging
     build_from_source: bool = False  # Build when no bottle can be poured
+    # The note's hint for an unbottled formula when building is off
+    build_hint: str = f"to build from source: {BUILD_CMD} prompt/always"
 
     @property
     def cellar(self) -> Path:
@@ -615,9 +619,21 @@ class Orchestrator:
         }
         formulae = {n: self.catalog.get_formula(n) for n in to_install}
 
+        # Skip downloads if build-from-source is off
+        doomed: set[str] = set()
+        if not self.cfg.build_from_source:
+            dependents = {n: [m for m in graph if n in graph[m]] for n in graph}
+            doomed = runtime_closure(
+                (n for n, fr in formulae.items() if fr and not _bottle_ref(n, fr)),
+                dependents.__getitem__,
+                str,
+                include_roots=False,
+            )
+
         # Start every download up front; installs gate on each one individually
         fetch: dict[str, asyncio.Task] = {
-            n: asyncio.create_task(self._fetch(n, formulae[n])) for n in to_install
+            n: asyncio.create_task(self._fetch(n, formulae[n]))
+            for n in to_install - doomed
         }
 
         ts: TopologicalSorter = TopologicalSorter(graph)
@@ -821,7 +837,8 @@ class Orchestrator:
         ]
 
         if failed_deps:
-            fetch[name].cancel()
+            if (task := fetch.get(name)) is not None:  # Never started if doomed
+                task.cancel()
             report.add_note(
                 name, f"dependency failed: {', '.join(sorted(failed_deps))}"
             )
@@ -833,7 +850,11 @@ class Orchestrator:
         # Nothing is bottled for this host, so only a source build can install it
         if fr is not None and _bottle_ref(name, fr) is None:
             return await self._build(
-                name, f"no bottle for {_host_tag()}", report, upgrade=old is not None
+                name,
+                f"no bottle for {_host_tag()}",
+                report,
+                upgrade=old is not None,
+                prompted=True,
             )
 
         # No bottle file, no tab, or unknown formula -> brew owns this one
@@ -928,7 +949,13 @@ class Orchestrator:
         return await self._brew_pour(name, upgrade=old is not None)
 
     async def _build(
-        self, name: str, reason: str, report: InstallReport, *, upgrade: bool
+        self,
+        name: str,
+        reason: str,
+        report: InstallReport,
+        *,
+        upgrade: bool,
+        prompted: bool = False,
     ) -> Outcome:
         """Build from source when `build_from_source` allows, else fail.
 
@@ -937,16 +964,19 @@ class Orchestrator:
             reason: Why no bottle can be poured.
             report: The InstallReport the note goes to.
             upgrade: Whether this is an upgrade operation.
+            prompted: Whether this operation was prompted up front, and so the note
+                takes `build_hint`.
 
         Returns:
             BREW_BUILD, or FAILED when the build is off or fails.
         """
         if not self.cfg.build_from_source:
-            report.add_note(
-                name,
-                f"{reason} - to build from source: "
-                "brewery config set intel.build_from_source always",
+            hint = (
+                self.cfg.build_hint
+                if prompted
+                else f"to build from source: {BUILD_CMD} always"
             )
+            report.add_note(name, f"{reason} - {hint}")
 
             return Outcome.FAILED
 

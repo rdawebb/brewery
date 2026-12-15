@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import functools
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 
 import httpx2
 
 from brewery.core.catalog.parser import candidate_tags
 from brewery.core.config import BreweryENV, get_brewery_env
-from brewery.core.host import current_platform, is_intel_mac
-from brewery.core.settings import load_settings
+from brewery.core.host import Platform, current_platform, is_intel_mac
+from brewery.core.settings import Settings, load_settings
 from brewery.providers.base import PackageBackend
 from brewery.providers.downloader import Downloader
 from brewery.providers.install_adapters import (
@@ -22,6 +22,7 @@ from brewery.providers.install_adapters import (
 )
 from brewery.providers.manifest import BottleTabInfo, fetch_bottle_tab
 from brewery.providers.orchestrator import (
+    BUILD_CMD,
     InstallConfig,
     InstallReport,
     Orchestrator,
@@ -36,6 +37,73 @@ RunBrew = Callable[[list[str]], Awaitable[object]]
 PIPELINE_TIMEOUT = httpx2.Timeout(30.0, connect=10.0)
 
 
+def _catalog_adapter(
+    catalog: CatalogSource,
+    cache_mgr: InstalledSource,
+    plat: Platform | None,
+    settings: Settings,
+) -> CatalogAdapter:
+    """The catalog adapter, with the bottle repo's tags if set (Intel Mac only).
+
+    Args:
+        catalog: The catalog backing formula/alias/dependency lookups.
+        cache_mgr: Installed-state cache, used to answer `is_satisfied`.
+        plat: This host's platform, or None when unknown.
+        settings: The loaded settings.
+
+    Returns:
+        The adapter.
+    """
+    repo_on = is_intel_mac(plat) and bool(settings.bottles.repo_url)
+
+    return CatalogAdapter(
+        catalog=catalog,
+        cache_mgr=cache_mgr,
+        repo_tags=candidate_tags(plat) if plat is not None and repo_on else (),
+    )
+
+
+def asks_to_build() -> bool:
+    """Whether a run asks before building.
+
+    Returns:
+        True if host is Intel Mac and `build_from_source` set to `prompt`.
+    """
+    return (
+        is_intel_mac(current_platform())
+        and load_settings().intel.build_from_source == "prompt"
+    )
+
+
+def source_builds(
+    names: Iterable[str], *, catalog: CatalogSource, cache_mgr: InstalledSource
+) -> list[str]:
+    """Formula names that would need a source build because no usable bottle is available.
+
+    Empty unless `asks_to_build`.
+
+    Args:
+        names: Canonical names of the formulae a run would pour.
+        catalog: The catalog backing formula lookups.
+        cache_mgr: Installed-state cache, for the adapter.
+
+    Returns:
+        The names that would build, sorted.
+    """
+    if not asks_to_build():
+        return []
+
+    adapter = _catalog_adapter(catalog, cache_mgr, current_platform(), load_settings())
+
+    # Unknown formulae go to brew, so not counted
+    return sorted(
+        n
+        for n in set(names)
+        if (fr := adapter.get_formula(n)) is not None
+        and not (fr.bottle_url and fr.bottle_sha256)
+    )
+
+
 def build_orchestrator(
     *,
     catalog: CatalogSource,
@@ -45,6 +113,7 @@ def build_orchestrator(
     env: BreweryENV,
     run_brew: RunBrew,
     progress: ProgressPort | None = None,
+    build: bool | None = None,
 ) -> Orchestrator:
     """Assemble an Orchestrator bound to an open client and the given ports.
 
@@ -58,27 +127,30 @@ def build_orchestrator(
         env: Brewery environment (paths).
         run_brew: Async `brew <args>` runner for link/postinstall fallback.
         progress: Optional progress sink forwarded to the Orchestrator.
+        build: Whether the user agreed to build from source under `prompt`, or
+            None when nothing asked.
 
     Returns:
         A configured Orchestrator.
     """
-    plat = current_platform()
-    intel, settings = is_intel_mac(plat), load_settings()
-    repo_on = intel and bool(settings.bottles.repo_url)
+    plat, settings = current_platform(), load_settings()
+    choice = settings.intel.build_from_source if is_intel_mac(plat) else "never"
+    suggest = "always" if choice == "prompt" else "prompt/always"
+    hint = f"to build from source: {BUILD_CMD} {suggest}"
+
+    if choice == "prompt" and build is False:
+        hint = f"build declined - accept the prompt next time, or {BUILD_CMD} always"
+
     config = InstallConfig(
         prefix=env.prefix,
         repository=env.repository,
         api_path=str(env.api_path),  # <cache>/api/formula.jws.json
         staging_root=env.prefix / "var" / "homebrew" / ".staging",
-        # "prompt" stays off until the up-front confirmation asks
-        build_from_source=intel and settings.intel.build_from_source == "always",
+        build_from_source=choice == "always" or (choice == "prompt" and build is True),
+        build_hint=hint,
     )
 
-    adapter = CatalogAdapter(
-        catalog=catalog,
-        cache_mgr=cache_mgr,
-        repo_tags=candidate_tags(plat) if plat is not None and repo_on else (),
-    )
+    adapter = _catalog_adapter(catalog, cache_mgr, plat, settings)
     fetch_tab = functools.partial(fetch_bottle_tab, client)
 
     async def tab_fetcher(*, bottle_sha256: str, **kw) -> BottleTabInfo:
@@ -116,6 +188,7 @@ async def run_install(
     run_brew: RunBrew,
     env: BreweryENV | None = None,
     progress: ProgressPort | None = None,
+    build: bool | None = None,
 ) -> InstallReport:
     """Install `names` via the native pipeline, brew-falling-back per formula.
 
@@ -129,6 +202,8 @@ async def run_install(
         run_brew: Async `brew <args>` runner for link/postinstall fallback.
         env: Brewery environment, resolved if omitted.
         progress: Optional progress sink forwarded to the Orchestrator.
+        build: Whether the user agreed to build from source under `prompt`, or
+            None when nothing asked.
 
     Returns:
         The InstallReport (per-formula outcomes).
@@ -144,6 +219,7 @@ async def run_install(
             env=env,
             run_brew=run_brew,
             progress=progress,
+            build=build,
         )
 
         return await orchestrator.install(names, old_kegs, deps or ())
@@ -159,6 +235,7 @@ async def run_upgrade(
     run_brew: RunBrew,
     env: BreweryENV | None = None,
     progress: ProgressPort | None = None,
+    build: bool | None = None,
 ) -> InstallReport:
     """Upgrade `names` via the native pipeline, brew-falling-back per formula.
 
@@ -171,6 +248,8 @@ async def run_upgrade(
         run_brew: Async `brew <args>` runner for link/postinstall fallback.
         env: Brewery environment, resolved if omitted.
         progress: Optional progress sink forwarded to the Orchestrator.
+        build: Whether the user agreed to build from source under `prompt`, or
+            None when nothing asked.
 
     Returns:
         The InstallReport (per-formula outcomes).
@@ -186,6 +265,7 @@ async def run_upgrade(
             env=env,
             run_brew=run_brew,
             progress=progress,
+            build=build,
         )
 
         return await orch.upgrade(names, old_kegs)

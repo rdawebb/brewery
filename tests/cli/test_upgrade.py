@@ -44,7 +44,14 @@ def upgrades(monkeypatch):
 
         async def _upgrade(repo, names, kind, *, greedy=False, progress=None, **kwargs):
             calls.append(
-                {"names": names, "kind": kind, "greedy": greedy, "progress": progress}
+                {
+                    "names": names,
+                    "kind": kind,
+                    "greedy": greedy,
+                    "progress": progress,
+                    "build": kwargs.get("build"),
+                    "selected": kwargs.get("selected"),
+                }
             )
             if raises is not None:
                 raise raises
@@ -112,8 +119,39 @@ class TestPromptBranches:
         result = run(["upgrade", "--greedy"], input="y\n")
 
         assert result.exit_code == 0
-        assert seen == [True]
+        assert seen == [True, True]  # The listing, then the selection
         assert calls[0]["greedy"] is True
+
+    @pytest.mark.parametrize("args", [["upgrade"], ["upgrade", "wget"]])
+    def test_source_builds_are_confirmed_before_the_run(
+        self, run, upgrades, monkeypatch, args
+    ) -> None:
+        """Test that both prompt branches ask about builds and forward a decline."""
+        calls = upgrades(upgraded=[_pkg("wget")])
+        monkeypatch.setattr(upgrade_mod, "upgrade_builds", lambda *a, **k: ["wget"])
+
+        result = run(args, input="y\nn\n")
+
+        assert "Build 1 from source?" in result.output
+        assert calls[0]["build"] is False
+
+    @pytest.mark.parametrize("args", [["upgrade"], ["upgrade", "wget"]])
+    def test_the_run_reuses_the_prompts_selection(
+        self, run, upgrades, monkeypatch, args
+    ) -> None:
+        """Test that each prompt branch selects once and hands that to the run."""
+        calls = upgrades(upgraded=[_pkg("wget")])
+        picks: list[object] = []
+        monkeypatch.setattr(
+            upgrade_mod,
+            "select_upgrade",
+            lambda *a: picks.append(([_pkg("wget")], [], [], [])) or picks[-1],
+        )
+
+        run(args, input="y\n")
+
+        assert len(picks) == 1
+        assert calls[0]["selected"] is picks[0]
 
     def test_named_packages_are_confirmed_by_name(self, run, upgrades) -> None:
         """Test that naming packages prompts with those names and nothing else."""
@@ -134,7 +172,7 @@ class TestPromptBranches:
         monkeypatch.setattr(
             upgrade_mod,
             "select_upgrade",
-            lambda repo, names, kind: (targets, [], [], []),
+            lambda repo, names, kind, greedy: (targets, [], [], []),
         )
 
         result = run(["upgrade", "rust"], input="y\n")

@@ -13,7 +13,7 @@ from brewery.core.repo import Repository
 from brewery.core.shell import run_brew
 from brewery.providers import brew
 from brewery.providers.base import PackageBackend
-from brewery.providers.pipeline import run_install
+from brewery.providers.pipeline import run_install, source_builds
 from brewery.services.cask import cask_formulae, install_casks
 
 if TYPE_CHECKING:
@@ -104,7 +104,7 @@ def _dep_upgrades(
 
 def install_extras(
     repo: Repository, names: list[str], kind: PackageKind | None = None
-) -> tuple[list[str], list[Package]]:
+) -> tuple[list[str], list[Package], list[str]]:
     """What an install would do beyond the names given.
 
     Args:
@@ -114,7 +114,8 @@ def install_extras(
 
     Returns:
         Tuple of (sorted names of the missing formulae the named formulae and casks
-        need, the installed formulae it would upgrade).
+        need, the installed formulae it would upgrade, the formulae it would ask to
+        build from source).
     """
     casks = _casks(repo, names, kind)
     formulae = [n for n in names if n not in casks]
@@ -134,7 +135,13 @@ def install_extras(
         include_roots=True,
     )
 
-    return sorted(deps - installed - typed), upgrades
+    builds = source_builds(
+        [*(deps - installed), *(p.name for p in upgrades)],
+        catalog=repo.catalog,
+        cache_mgr=repo.cache_mgr,
+    )
+
+    return sorted(deps - installed - typed), upgrades, builds
 
 
 @log_operation(event_prefix="install_package", log_args=["names", "kind"])
@@ -148,6 +155,7 @@ async def install_packages(
     cask: PackageBackend = brew.cask_backend,
     progress: ProgressPort | None = None,
     caveats: Notes | None = None,
+    build: bool | None = None,
 ) -> tuple[list[Package], Notes]:
     """Install packages and report what the re-scan found.
 
@@ -166,6 +174,8 @@ async def install_packages(
         progress: Optional progress sink for the native pipeline.
         caveats: The list to add (name, text) caveats to, steps left to the user;
             filled even when the run fails.
+        build: Whether the user agreed to build from source under `prompt`, or None
+            when nothing asked; declined, those formulae and their dependents fail.
 
     Returns:
         Tuple of (installed packages, (name, reason) failures).
@@ -203,6 +213,7 @@ async def install_packages(
             old_kegs=old_kegs,
             caveats=caveats,
             plan=plan,
+            build=build,
         )
         notes = dict(cask_notes)
 
@@ -216,6 +227,7 @@ async def install_packages(
             run_brew=run_brew,
             env=env,
             progress=progress,
+            build=build,
         )
         notes = report.errors
 

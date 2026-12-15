@@ -47,7 +47,14 @@ def installs(monkeypatch):
         calls: list[dict] = []
 
         async def _install(repo, names, kind, *, progress=None, **kwargs):
-            calls.append({"names": names, "kind": kind, "progress": progress})
+            calls.append(
+                {
+                    "names": names,
+                    "kind": kind,
+                    "progress": progress,
+                    "build": kwargs.get("build"),
+                }
+            )
             kwargs["caveats"].extend(caveats)  # Kept even by a run that then fails
             if raises is not None:
                 raise raises
@@ -155,7 +162,7 @@ class TestInstall:
         monkeypatch.setattr(
             install_mod,
             "install_extras",
-            lambda repo, names, kind: (["libidn2"], upgrades),
+            lambda repo, names, kind: (["libidn2"], upgrades, []),
         )
 
         result = run(["install", "wget"], input="y\n")
@@ -164,6 +171,48 @@ class TestInstall:
         assert "Would also upgrade 1 package(s)" in result.output
         assert "openssl@3 → 3.6.1" in result.output
         assert result.output.index("libidn2") < result.output.index("Install wget?")
+
+    @pytest.mark.parametrize(("answer", "build"), [("y\n", True), ("n\n", False)])
+    def test_source_builds_are_confirmed_once_after_the_install(
+        self, run, installs, monkeypatch, answer, build
+    ) -> None:
+        """Test that the unbottled formulae are listed and asked about; no still installs."""
+        calls = installs(installed=[_pkg("wget")])
+        monkeypatch.setattr(
+            install_mod,
+            "install_extras",
+            lambda repo, names, kind: (["libidn2"], [], ["libidn2", "wget"]),
+        )
+
+        result = run(["install", "wget"], input="y\n" + answer)
+
+        assert "No bottle for 2 package(s)" in result.output
+        assert "Build 2 from source?" in result.output
+        assert calls[0]["build"] is build
+
+    def test_nothing_to_build_asks_nothing(self, run, installs, monkeypatch) -> None:
+        """Test that an empty preview asks nothing and tells the run so."""
+        calls = installs(installed=[_pkg("wget")])
+        monkeypatch.setattr(
+            install_mod, "install_extras", lambda repo, names, kind: ([], [], [])
+        )
+
+        result = run(["install", "wget"], input="y\n")
+
+        assert "from source?" not in result.output
+        assert calls[0]["build"] is None
+
+    def test_yes_builds_without_asking(self, run, installs, monkeypatch) -> None:
+        """Test that --yes skips the preview and lets the run build."""
+        calls = installs(installed=[_pkg("wget")])
+        monkeypatch.setattr(
+            install_mod, "install_extras", lambda *a: pytest.fail("previewed")
+        )
+
+        result = run(["install", "--yes", "wget"])
+
+        assert "from source?" not in result.output
+        assert calls[0]["build"] is True
 
     def test_accepting_the_prompt_proceeds(self, run, installs) -> None:
         """Test that answering yes reaches the service."""

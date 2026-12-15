@@ -16,6 +16,8 @@ from brewery.providers.orchestrator import InstallConfig, InstallReport, Outcome
 
 pytestmark = pytest.mark.asyncio
 
+_INTEL = Platform("amd64", "macos", macos_major=15)
+
 
 class MockDownloader:
     """Downloader stub that records the most-recently constructed instance."""
@@ -339,19 +341,30 @@ class TestRepoGate:
         assert ("sequoia" in tags) is on
 
     @pytest.mark.parametrize(
-        ("platform", "choice", "on"),
+        ("platform", "choice", "build", "on", "hint"),
         [
-            (Platform("amd64", "macos", macos_major=15), "always", True),
-            (Platform("amd64", "macos", macos_major=15), "never", False),
-            (Platform("amd64", "macos", macos_major=15), "prompt", False),
-            (Platform("arm64", "macos", macos_major=15), "always", False),
-            (Platform("amd64", "linux"), "always", False),
+            (_INTEL, "always", False, True, "prompt/always"),
+            (_INTEL, "never", True, False, "prompt/always"),
+            (_INTEL, "prompt", False, False, "declined"),
+            (_INTEL, "prompt", True, True, "always"),
+            (_INTEL, "prompt", None, False, "always"),
+            (
+                Platform("arm64", "macos", macos_major=15),
+                "always",
+                True,
+                False,
+                "prompt/always",
+            ),
+            (Platform("amd64", "linux"), "always", True, False, "prompt/always"),
         ],
     )
     async def test_source_builds_follow_platform_and_setting(
-        self, patched, ports, mock_env, monkeypatch, platform, choice, on
+        self, patched, ports, mock_env, monkeypatch, platform, choice, build, on, hint
     ) -> None:
-        """Test that only Intel macOS with `always` lets the orchestrator build."""
+        """Test that Intel macOS builds on `always`, or on `prompt` once agreed.
+
+        Only a `prompt` answered no counts as declined; nothing asked does not.
+        """
         monkeypatch.setattr(svc, "current_platform", lambda: platform)
         monkeypatch.setattr(
             svc,
@@ -359,7 +372,12 @@ class TestRepoGate:
             lambda: Settings(intel=IntelSettings(build_from_source=choice)),
         )
 
-        await _install(["wget"], ports, env=mock_env)
+        await _install(["wget"], ports, env=mock_env, build=build)
 
         assert MockOrchestrator.last is not None
-        assert MockOrchestrator.last.kwargs["config"].build_from_source is on
+        config = MockOrchestrator.last.kwargs["config"]
+        assert config.build_from_source is on
+        if hint == "declined":
+            assert config.build_hint.startswith("build declined")
+        else:
+            assert config.build_hint.endswith(f"intel.build_from_source {hint}")

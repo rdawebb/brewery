@@ -221,6 +221,37 @@ def pkg_line(pkg: Package) -> str:
     return f"{pkg.name} {pkg.versions[0] if pkg.versions else ''}"
 
 
+def confirm_builds(builds: list[str], *, yes: bool) -> bool | None:
+    """Ask once whether to build formulae from source, before the display.
+
+    Args:
+        builds: The formulae that would build, from the service's preview.
+        yes: When true, build without asking.
+
+    Returns:
+        True if the run may build from source, False if the user declined, None
+        when there was nothing to ask about.
+    """
+    if yes:
+        return True
+
+    if not builds:
+        return None
+
+    print_result(
+        f"\n• No bottle for {len(builds)} package(s)\n",
+        builds,
+        style="bold yellow",
+    )
+
+    return confirm_or_cancel(
+        f"Build {len(builds)} from source? This can take hours",
+        yes=False,
+        default=False,
+        cancel_msg="• Not building: those and what needs them will fail\n",
+    )
+
+
 def print_result(
     header: str,
     lines: Iterable[str],
