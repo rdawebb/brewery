@@ -25,15 +25,15 @@ def outdated(
 ) -> None:
     """List outdated packages.
 
-    By default, filters from the local cache — instant but only as fresh
-    as the last install/uninstall/check. Pass --check to query brew directly.
+    By default, refreshes the catalog only if it is older than the refresh
+    interval; pass --check to refresh it and re-scan installed packages now.
 
     Args:
         check: If True, refetches the upstream catalog and re-scans installed
             packages before filtering.
         greedy: If True, includes casks that update themselves.
     """
-    with _repository() as repo:
+    with _repository(fresh=not check) as repo:
         pkgs: list[Package]
 
         sys.stdout.write("\n")

@@ -54,7 +54,7 @@ def install(
     target: PackageKind | None = kind_from_flags(formula, cask)
     label = f"{target.value}: " if target else ""
 
-    with _repository() as repo:
+    with _repository(fresh=True) as repo:
         extras, upgrades, builds = (
             ([], [], []) if yes else install_extras(repo, names, target)
         )

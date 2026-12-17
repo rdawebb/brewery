@@ -182,7 +182,10 @@ class TestResolveBottle:
             files=self._files(), platform=Platform("arm64", "macos", 14)
         )
         assert bottle == Bottle(
-            url="https://example/arm64_sonoma", sha256="aaa", cellar=":any"
+            url="https://example/arm64_sonoma",
+            sha256="aaa",
+            cellar=":any",
+            tag="arm64_sonoma",
         )
 
     def test_falls_back_to_any_tag(self, monkeypatch) -> None:
@@ -191,7 +194,7 @@ class TestResolveBottle:
             "all": {"url": "u", "sha256": "s", "cellar": ":any"},
         }
         bottle = resolve_bottle(files=files, platform=Platform("arm64", "macos", 14))
-        assert bottle == Bottle(url="u", sha256="s", cellar=":any")
+        assert bottle == Bottle(url="u", sha256="s", cellar=":any", tag="all")
 
     def test_no_matching_tag_returns_none(self) -> None:
         """Test that a files map with no candidate tag returns None."""
@@ -215,7 +218,7 @@ class TestResolveBottle:
         """Test that a truthy entry missing some keys maps them to None."""
         files = {"all": {"url": "u"}}
         bottle = resolve_bottle(files=files, platform=Platform("arm64", "macos", 14))
-        assert bottle == Bottle(url="u", sha256=None, cellar=None)
+        assert bottle == Bottle(url="u", sha256=None, cellar=None, tag="all")
 
 
 def _parsed_formula(obj: dict, platform: Platform | None) -> tuple:
@@ -346,6 +349,62 @@ class TestParseFormula:
             {"pkg": "wget", "dep": "openssl", "kind": "runtime"},
             {"pkg": "wget", "dep": "libidn2", "kind": "runtime"},
         ]
+
+    def test_host_variation_replaces_deps(self) -> None:
+        """Test that the host tag's variation replaces the top-level deps."""
+        obj = self._obj(variations={"sequoia": {"dependencies": ["libffi"]}})
+        _, deps, _ = _parsed_formula(obj, platform=Platform("amd64", "macos", 15))
+        assert [d["dep"] for d in deps] == ["libffi"]
+
+    def _umf_obj(self, files: dict) -> dict:
+        """A formula with bounded, unbounded, build and test uses_from_macos."""
+        return self._obj(
+            dependencies=[],
+            uses_from_macos=[
+                "sqlite",
+                {"jq": "no_linkage"},
+                "zlib",
+                {"python": "build"},
+                {"ruby": ["build", "test"]},
+            ],
+            uses_from_macos_bounds=[
+                {"since": "sequoia"},
+                {"since": "sequoia"},
+                {},
+                {"since": "sequoia"},
+                {"since": "sequoia"},
+            ],
+            bottle={"stable": {"files": files}},
+        )
+
+    def test_since_newer_than_bottle_tag_adds_dep(self) -> None:
+        """Test that a pour of an older-macOS bottle needs the bounded deps.
+
+        Unbounded, build and test entries are skipped.
+        """
+        obj = self._umf_obj({"sonoma": {"url": "u"}})
+        _, deps, _ = _parsed_formula(obj, platform=Platform("amd64", "macos", 15))
+        assert [d["dep"] for d in deps] == ["sqlite", "jq"]
+
+    @pytest.mark.parametrize(
+        ("files", "major", "expected"),
+        [
+            ({}, 15, []),
+            ({}, 14, ["sqlite", "jq"]),
+            ({"all": {"url": "u"}}, 14, ["sqlite", "jq"]),
+        ],
+    )
+    def test_no_bottle_or_all_uses_host(self, files, major, expected) -> None:
+        """Test that with no bottle, or an `all` one, the host OS decides."""
+        obj = self._umf_obj(files)
+        _, deps, _ = _parsed_formula(obj, platform=Platform("amd64", "macos", major))
+        assert [d["dep"] for d in deps] == expected
+
+    def test_uses_from_macos_ignored_off_macos(self) -> None:
+        """Test that Linux, where brew folds these into deps, adds none."""
+        obj = self._umf_obj({})
+        _, deps, _ = _parsed_formula(obj, platform=Platform("amd64", "linux"))
+        assert deps == []
 
     def test_aliases_and_oldnames_both_resolve_to_canonical(self) -> None:
         """Test that aliases and oldnames both map to the canonical name."""

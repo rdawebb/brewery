@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 
 import httpx2
 
@@ -41,6 +42,30 @@ async def refresh_catalog(catalog: Catalog, client: _HttpClient | None = None) -
 
     async with httpx2.AsyncClient(follow_redirects=True, timeout=_TIMEOUT) as owned:
         await _refresh(catalog, owned)
+
+
+def is_stale(catalog: Catalog) -> bool:
+    """Whether any feed has gone unchecked for longer than the refresh interval.
+
+    Args:
+        catalog: The catalog store to check.
+
+    Returns:
+        True if a feed was never fetched or was last checked before the interval.
+    """
+    settings = load_settings()
+    cutoff = datetime.now(tz=UTC) - timedelta(
+        minutes=settings.daemon.catalog_refresh_interval_mins
+    )
+    feeds = api.feeds_for(
+        platform=current_platform(), repo_url=settings.bottles.repo_url
+    )
+
+    return any(
+        (at := catalog.get_meta(feed.fetched_at_key)) is None
+        or datetime.fromisoformat(at) < cutoff
+        for feed in feeds
+    )
 
 
 async def _refresh(catalog: Catalog, client: _HttpClient) -> None:

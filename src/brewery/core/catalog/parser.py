@@ -27,6 +27,8 @@ _MACOS_CODENAMES: dict[int, str] = {
 
 _MACOS_MAJORS_DESC: tuple[int, ...] = tuple(sorted(_MACOS_CODENAMES, reverse=True))
 
+_CODENAME_MAJORS: dict[str, int] = {v: k for k, v in _MACOS_CODENAMES.items()}
+
 _ANY_TAG = "all"  # The :any / :any_skip_relocation bottle, arch-independent
 
 _REPO_INDEX_SCHEMA = 1
@@ -39,6 +41,7 @@ class Bottle:
     url: str | None
     sha256: str | None
     cellar: str | None  # :any_skip_relocation | :any | <path>
+    tag: str  # The tag it was picked under, e.g. `sonoma` | `all`
 
 
 def _macos_tag(arch: str, codename: str) -> str:
@@ -132,6 +135,7 @@ def resolve_bottle(files: dict[str, Any], platform: Platform | None) -> Bottle |
                 url=entry.get("url"),
                 sha256=entry.get("sha256"),
                 cellar=entry.get("cellar"),
+                tag=tag,
             )
 
     return None
@@ -336,6 +340,10 @@ def _parse_formula(
         integer field isn't an int (a NOT NULL column would fail the whole feed).
     """
     name: str = obj["name"]
+    tag: str | None = platform_tag(platform=platform) if platform else None
+    if tag and (variation := (obj.get("variations") or {}).get(tag)):
+        obj = obj | variation
+
     versions: dict[str, Any] = obj.get("versions") or {}
     bottle_stable: dict[str, Any] = (obj.get("bottle") or {}).get("stable") or {}
     if (
@@ -371,10 +379,18 @@ def _parse_formula(
         "disabled": bool(obj.get("disabled", False)),
     }
 
+    dep_names: list[str] = list(obj.get("dependencies") or [])
+    if platform is not None and platform.macos_major is not None:
+        # A pour runs against the macOS its bottle was built for; `all`, or against
+        # the host for source builds
+        codename: str = bottle.tag.removeprefix("arm64_") if bottle else ""
+        dep_names += _uses_from_macos_deps(
+            obj=obj, os_major=_CODENAME_MAJORS.get(codename, platform.macos_major)
+        )
+
     # Runtime dependencies only (build/optional could be added with other kinds)
     obj_deps: list[dict[str, Any]] = [
-        {"pkg": name, "dep": dep, "kind": "runtime"}
-        for dep in obj.get("dependencies") or []
+        {"pkg": name, "dep": dep, "kind": "runtime"} for dep in dep_names
     ]
 
     # Aliases and oldnames both resolve to the canonical name
@@ -388,6 +404,40 @@ def _parse_formula(
     ]
 
     return row, obj_deps, obj_aliases
+
+
+def _uses_from_macos_deps(obj: dict[str, Any], os_major: int) -> list[str]:
+    """The macOS runtime dependencies that Homebrew must supply.
+
+    Dependencies are included only when `since` version is known and is newer than
+    `os_major`; unrecognised or absent `since` bounds are treated as available on
+    every macOS version; build and test dependencies are excluded.
+
+    Args:
+        obj: The formula object, with the host's variation applied.
+        os_major: The effective macOS major version.
+
+    Returns:
+        The dep names Homebrew must supply.
+    """
+    deps: list[str] = []
+    for entry, bounds in zip(
+        obj.get("uses_from_macos") or [],
+        obj.get("uses_from_macos_bounds") or [],
+        strict=False,
+    ):
+        if isinstance(entry, dict):
+            ((dep, tags),) = entry.items()
+            if {"build", "test"} & ({tags} if isinstance(tags, str) else set(tags)):
+                continue
+        else:
+            dep = entry
+
+        since: int | None = _CODENAME_MAJORS.get((bounds or {}).get("since"))
+        if since is not None and since > os_major:
+            deps.append(dep)
+
+    return deps
 
 
 def _parse_cask(obj: dict[str, Any], tag: str | None = None) -> dict[str, Any]:

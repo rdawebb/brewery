@@ -569,3 +569,22 @@ class TestMain:
 
         with pytest.raises(KeyboardInterrupt):
             cr.main()
+
+
+class TestIsStale:
+    """Tests the age check install and upgrade refresh on."""
+
+    def test_a_feed_unchecked_within_the_interval_is_stale(self, empty_catalog) -> None:
+        """Test that a missing or old fetch stamp on any feed makes it stale."""
+        assert cr.is_stale(empty_catalog)  # Never fetched
+
+        for feed in api.FEEDS:
+            api.store_validators(
+                empty_catalog, api.FetchResult(feed, False, None, None, None)
+            )
+        assert not cr.is_stale(empty_catalog)
+
+        empty_catalog.set_meta(
+            api.CASK_FEED.fetched_at_key, "2000-01-01T00:00:00+00:00"
+        )
+        assert cr.is_stale(empty_catalog)
