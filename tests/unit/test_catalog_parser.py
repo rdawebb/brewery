@@ -432,11 +432,17 @@ class TestParseFormula:
         _, deps, _ = _parsed_formula(obj, platform=Platform("amd64", "macos", major))
         assert [d["dep"] for d in deps if d["kind"] == "runtime"] == expected
 
-    def test_uses_from_macos_ignored_off_macos(self) -> None:
-        """Test that Linux, where brew folds these into deps, adds none."""
-        obj = self._umf_obj({})
+    def test_linux_needs_every_uses_from_macos_entry(self) -> None:
+        """Test that Linux, with no macOS to provide them, keeps all but test ones."""
+        obj = self._umf_obj({"x86_64_linux": {"url": "u"}})
         _, deps, _ = _parsed_formula(obj, platform=Platform("amd64", "linux"))
-        assert deps == []
+        assert [(d["dep"], d["kind"]) for d in deps] == [
+            ("sqlite", "runtime"),
+            ("jq", "runtime"),
+            ("zlib", "runtime"),
+            ("python", "build"),
+            ("ruby", "build"),
+        ]
 
     def test_aliases_and_oldnames_both_resolve_to_canonical(self) -> None:
         """Test that aliases and oldnames both map to the canonical name."""

@@ -14,7 +14,7 @@ from brewery.core.logging import BreweryLogger, get_logger
 
 log: BreweryLogger = get_logger(name=__name__)
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _DB_FILENAME = "catalog.db"
 

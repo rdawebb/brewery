@@ -382,9 +382,9 @@ def _parse_formula(
     dep_names: list[str] = list(obj.get("dependencies") or [])
     build_names: list[str] = list(obj.get("build_dependencies") or [])
 
-    if platform is not None and platform.macos_major is not None:
+    if platform is not None:
         # A pour runs against the macOS its bottle was built for; `all`, or against
-        # the host for source builds
+        # the host for source builds; None on Linux
         codename: str = bottle.tag.removeprefix("arm64_") if bottle else ""
         dep_names += _uses_from_macos_deps(
             obj=obj,
@@ -414,16 +414,18 @@ def _parse_formula(
     return row, obj_deps, obj_aliases
 
 
-def _uses_from_macos_deps(obj: dict[str, Any], os_major: int, kind: str) -> list[str]:
-    """The macOS dependencies of one kind that Homebrew must supply.
+def _uses_from_macos_deps(
+    obj: dict[str, Any], os_major: int | None, kind: str
+) -> list[str]:
+    """The `uses_from_macos` dependencies of one kind that Homebrew must supply.
 
     Dependencies are included only when `since` version is known and is newer than
     `os_major`; unrecognised or absent `since` bounds are treated as available on
-    every macOS version; test-only dependencies are excluded.
+    every macOS version; test-only dependencies are excluded; Linux includes all deps.
 
     Args:
         obj: The formula object, with the host's variation applied.
-        os_major: The effective macOS major version.
+        os_major: The effective macOS major version, or None off macOS.
         kind: The kind to return, "runtime" or "build".
 
     Returns:
@@ -447,7 +449,8 @@ def _uses_from_macos_deps(obj: dict[str, Any], os_major: int, kind: str) -> list
             continue
 
         since: int | None = _CODENAME_MAJORS.get((bounds or {}).get("since"))
-        if since is not None and since > os_major:
+
+        if os_major is None or (since is not None and since > os_major):
             deps.append(dep)
 
     return deps
