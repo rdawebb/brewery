@@ -84,7 +84,9 @@ class MockFormula:
 class MockCatalogPort:
     """Mock of Orchestrator's CatalogPort for testing."""
 
-    def __init__(self, formulae, deps, satisfied=(), aliases=None) -> None:
+    def __init__(
+        self, formulae, deps, satisfied=(), aliases=None, build_deps=None
+    ) -> None:
         """Initialises a mock CatalogPort.
 
         Args:
@@ -92,9 +94,11 @@ class MockCatalogPort:
             deps: The dependencies for each formula.
             satisfied: The formulae that are already satisfied.
             aliases: The aliases for each formula.
+            build_deps: The build dependencies for each formula.
         """
         self._f = formulae
         self._deps = deps
+        self._build = build_deps or {}
         self._sat = set(satisfied)
         self._al = aliases or {}
 
@@ -132,15 +136,15 @@ class MockCatalogPort:
         return list(self._deps.get(name, []))
 
     def build_deps(self, name: str) -> list[str]:
-        """Gets the build dependencies for a formula; the mock's have none.
+        """Gets the build dependencies for a formula.
 
         Args:
             name: The name of the formula.
 
         Returns:
-            An empty list.
+            The build dependencies for the formula.
         """
-        return []
+        return list(self._build.get(name, []))
 
     def aliases_of(self, name: str) -> list[str]:
         """Gets the aliases for a formula.
@@ -736,6 +740,133 @@ class TestBuildFromSource:
         report = await asyncio.wait_for(o.install(["slow", "fast"]), timeout=5)
 
         assert report.outcomes == {"fast": Outcome.NATIVE, "slow": Outcome.BREW_BUILD}
+
+
+def _build_cat(*unbottled: str, bottled=("x", "cmake", "zlib")) -> MockCatalogPort:
+    """A catalog where x needs cmake to build, and cmake needs zlib at runtime.
+
+    Args:
+        *unbottled: The formulae with no bottle.
+        bottled: The formulae, bottled unless named in `unbottled`.
+
+    Returns:
+        The catalog.
+    """
+    names = {*bottled, *unbottled}
+    return MockCatalogPort(
+        {n: MockFormula(n, has_bottle=n not in unbottled) for n in names},
+        {"cmake": ["zlib"]},
+        build_deps={n: ["cmake"] for n in ("x", "y")},
+    )
+
+
+class TestBuildDeps:
+    """Tests for pouring a source build's build deps before it builds."""
+
+    async def test_build_deps_pour_before_the_build(self) -> None:
+        """Test that cmake, and zlib it needs, are poured before x starts building."""
+        progress = _RecordingProgress()
+        o = _make(
+            _build_cat("x"),
+            MockDownloader(),
+            MockTab(),
+            MockBrew(),
+            {},
+            cfg=BUILD_CFG,
+            progress=progress,
+        )
+        report = await o.install(["x"])
+
+        assert report.outcomes == {
+            "zlib": Outcome.NATIVE,
+            "cmake": Outcome.NATIVE,
+            "x": Outcome.BREW_BUILD,
+        }
+        ev = progress.events
+        assert ev.index(("update", "x", "build")) > max(
+            i for i, e in enumerate(ev) if e[0] == "finish" and e[1] == "cmake"
+        )
+
+    @pytest.mark.parametrize(
+        ("cfg", "unbottled"),
+        [(CFG, ("x",)), (BUILD_CFG, ())],
+        ids=["declined", "pours"],
+    )
+    async def test_no_build_adds_no_build_deps(self, cfg, unbottled) -> None:
+        """Test that a declined build, or a formula that pours, adds nothing."""
+        o = _make(
+            _build_cat(*unbottled), MockDownloader(), MockTab(), MockBrew(), {}, cfg=cfg
+        )
+        report = await o.install(["x"])
+
+        assert set(report.outcomes) == {"x"}
+
+    async def test_a_shared_build_dep_is_poured_once(self) -> None:
+        """Test that two builds needing cmake pour it once, then both build."""
+        order: list[str] = []
+        brew = MockBrew()
+        o = _make(
+            _build_cat("x", "y"),
+            MockDownloader(),
+            MockTab(),
+            brew,
+            {},
+            order,
+            cfg=BUILD_CFG,
+        )
+        report = await o.install(["x", "y"])
+
+        assert sorted(order) == ["cmake", "zlib"]
+        assert sorted(c[1] for c in brew.calls) == ["x", "y"]
+        assert report.outcomes["y"] is Outcome.BREW_BUILD
+
+    async def test_an_unbottled_build_dep_builds_first(self) -> None:
+        """Test that a build dep with no bottle is built itself, before x."""
+        brew = MockBrew()
+        o = _make(
+            _build_cat("x", "cmake"),
+            MockDownloader(),
+            MockTab(),
+            brew,
+            {},
+            cfg=BUILD_CFG,
+        )
+        report = await o.install(["x"])
+
+        assert brew.calls == [("build", "cmake", False), ("build", "x", False)]
+        assert report.outcomes["x"] is Outcome.BREW_BUILD
+
+    async def test_a_failed_build_dep_skips_the_build(self) -> None:
+        """Test that x isn't built once cmake has failed."""
+        brew = MockBrew(build_ok=False)
+        o = _make(
+            _build_cat("x", "cmake"),
+            MockDownloader(),
+            MockTab(),
+            brew,
+            {},
+            cfg=BUILD_CFG,
+        )
+        report = await o.install(["x"])
+
+        assert brew.calls == [("build", "cmake", False)]
+        assert report.outcomes["x"] is Outcome.SKIPPED_DEP_FAILED
+        assert report.errors["x"] == "dependency failed: cmake"
+
+    async def test_a_build_dep_cycle_falls_back_to_runtime_order(self) -> None:
+        """Test that a build dep needing x at runtime drops the build edge, not the run."""
+        cat = MockCatalogPort(
+            {
+                "x": MockFormula("x", has_bottle=False),
+                "cmake": MockFormula("cmake", has_bottle=True),
+            },
+            {"cmake": ["x"]},
+            build_deps={"x": ["cmake"]},
+        )
+        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), {}, cfg=BUILD_CFG)
+        report = await o.install(["x"])
+
+        assert report.outcomes == {"x": Outcome.BREW_BUILD, "cmake": Outcome.NATIVE}
 
 
 class TestKegOnlyPostInstall:

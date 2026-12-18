@@ -27,6 +27,7 @@ from brewery.providers.orchestrator import (
     InstallReport,
     Orchestrator,
     ProgressPort,
+    with_build_deps,
 )
 
 RunBrew = Callable[[list[str]], Awaitable[object]]
@@ -88,7 +89,8 @@ def source_builds(
         cache_mgr: Installed-state cache, for the adapter.
 
     Returns:
-        Each name that would build, sorted -> its build deps not yet installed.
+        Each name that would build, sorted -> its build deps not yet installed;
+        build deps with no bottle of their own are listed too.
     """
     if not asks_to_build():
         return {}
@@ -96,11 +98,11 @@ def source_builds(
     adapter = _catalog_adapter(catalog, cache_mgr, current_platform(), load_settings())
 
     # Unknown formulae go to brew, so not counted
+    _, builds = with_build_deps(names, adapter)
+
     return {
         n: [d for d in adapter.build_deps(n) if not adapter.is_satisfied(d)]
-        for n in sorted(set(names))
-        if (fr := adapter.get_formula(n)) is not None
-        and not (fr.bottle_url and fr.bottle_sha256)
+        for n in sorted(builds)
     }
 
 

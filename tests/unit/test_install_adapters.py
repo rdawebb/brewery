@@ -436,7 +436,11 @@ class TestRepoBottle:
     @pytest.mark.parametrize(
         ("platform", "choice", "builds"),
         [
-            (Platform("amd64", "macos", macos_major=15), "prompt", {"zlib": ["ninja"]}),
+            (
+                Platform("amd64", "macos", macos_major=15),
+                "prompt",
+                {"ninja": [], "zlib": ["ninja"]},
+            ),
             (Platform("amd64", "macos", macos_major=15), "always", {}),
             (Platform("amd64", "macos", macos_major=15), "never", {}),
             (Platform("arm64", "macos", macos_major=15), "prompt", {}),
@@ -447,13 +451,15 @@ class TestRepoBottle:
     ) -> None:
         """Test that only an Intel Mac set to ask lists builds, a repo bottle aside.
 
-        Each comes with the build deps it's missing: zlib's pkgconf is installed.
+        Each comes with the build deps it's missing: zlib's pkgconf is installed,
+        and ninja, with no bottle either, builds too.
         """
         (tmp_path / "INSTALL_RECEIPT.json").write_text("{}")
         catalog.write_formulae(
             [
                 formula_dict("cmake", version="4.5.1"),  # Poured from the repo
                 formula_dict("zlib"),
+                formula_dict("ninja"),
                 formula_dict("wget", bottle_url="https://x", bottle_sha256="abc"),
             ],
             [

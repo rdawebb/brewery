@@ -13,7 +13,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
-from graphlib import TopologicalSorter
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Protocol
 
@@ -500,6 +500,39 @@ def _bottle_ref(name: str, fr: FormulaRowP | None) -> BottleRef | None:
     return BottleRef(name, fr.bottle_url, fr.bottle_sha256)
 
 
+def with_build_deps(
+    names: Iterable[str], catalog: CatalogPort
+) -> tuple[set[str], set[str]]:
+    """`names` plus what their source builds need poured first.
+
+    A formula with no bottle builds, so its missing build deps and their runtime
+    closure join; any of those with no bottle builds too, so the walk repeats.
+
+    Args:
+        names: Canonical names of the formulae a run would pour or build.
+        catalog: The catalog, for bottles, deps and installed state.
+
+    Returns:
+        Tuple of (`names` and the build deps they add, the names that build).
+    """
+    todo, builds = set(names), set[str]()
+    while new := {
+        n
+        for n in todo - builds
+        if (fr := catalog.get_formula(n)) and not _bottle_ref(n, fr)
+    }:
+        builds |= new
+        needs = runtime_closure(
+            (d for n in new for d in catalog.build_deps(n)),
+            catalog.runtime_deps,
+            catalog.resolve_alias,
+            include_roots=True,
+        )
+        todo |= {d for d in needs if not catalog.is_satisfied(d)}
+
+    return todo, builds
+
+
 @dataclass
 class _NativeResult:
     """Result of the in-thread native pipeline for one formula."""
@@ -622,12 +655,37 @@ class Orchestrator:
         if not to_install:
             return report
 
+        # Each build waits for its build deps, poured first; with building off or
+        # declined, an unbottled formula is doomed, so nothing joins
+        builds: set[str] = set()
+        if self.cfg.build_from_source:
+            to_install, builds = with_build_deps(to_install, self.catalog)
+
         self.progress.begin(len(to_install))
 
-        graph = {
+        runtime = {
             n: {d for d in self.catalog.runtime_deps(n) if d in to_install}
             for n in to_install
         }
+        graph = {
+            n: runtime[n] | {d for d in self.catalog.build_deps(n) if d in to_install}
+            if n in builds
+            else runtime[n]
+            for n in to_install
+        }
+
+        # A build dep needing what it builds can't go first; brew installs build
+        # deps itself, so drop the build edges rather than fail the run
+        ts: TopologicalSorter = TopologicalSorter(graph)
+        try:
+            ts.prepare()
+
+        except CycleError as exc:
+            log.warning(event="build_dep_cycle", cycle=exc.args[1])
+            graph = runtime
+            ts = TopologicalSorter(graph)
+            ts.prepare()
+
         formulae = {n: self.catalog.get_formula(n) for n in to_install}
 
         # Skip downloads if build-from-source is off
@@ -647,8 +705,6 @@ class Orchestrator:
             for n in to_install - doomed
         }
 
-        ts: TopologicalSorter = TopologicalSorter(graph)
-        ts.prepare()
         pending: dict[asyncio.Task, str] = {}
 
         try:
@@ -656,7 +712,13 @@ class Orchestrator:
                 for name in ts.get_ready():
                     task = asyncio.create_task(
                         self._install_one(
-                            name, formulae[name], fetch, req, report, old_kegs
+                            name,
+                            formulae[name],
+                            graph[name],
+                            fetch,
+                            req,
+                            report,
+                            old_kegs,
                         )
                     )
                     pending[task] = name
@@ -818,6 +880,7 @@ class Orchestrator:
         self,
         name: str,
         fr: FormulaRowP | None,
+        deps: set[str],
         fetch: dict[str, asyncio.Task],
         requested: set[str],
         report: InstallReport,
@@ -828,6 +891,7 @@ class Orchestrator:
         Args:
             name: The name of the formula.
             fr: The formula row information.
+            deps: Its deps in this run: runtime, and build ones if it builds.
             fetch: The fetch tasks for the formula.
             requested: The set of requested formulae.
             report: The InstallReport.
@@ -839,8 +903,7 @@ class Orchestrator:
         outcomes = report.outcomes
         old = (old_kegs or {}).get(name)
 
-        # Skip if any runtime dep failed outright
-        deps = self.catalog.runtime_deps(name)
+        # Skip if any dep failed outright
         failed_deps = [
             d
             for d in deps
