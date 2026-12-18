@@ -305,7 +305,7 @@ def select_upgrade(
     return targets, satisfied, advisories, failures
 
 
-def upgrade_builds(repo: Repository, targets: list[Package]) -> list[str]:
+def upgrade_builds(repo: Repository, targets: list[Package]) -> dict[str, list[str]]:
     """Formulae (and deps) that would be built when upgrading `targets`.
 
     Walks nothing unless `asks_to_build`, so other hosts and settings skip it.
@@ -315,10 +315,11 @@ def upgrade_builds(repo: Repository, targets: list[Package]) -> list[str]:
         targets: The packages selected for upgrade, from `select_upgrade`.
 
     Returns:
-        The names that would build, sorted: targets and the deps they'd add.
+        Each name that would build, from the targets and the deps they'd add -> its
+        missing build deps.
     """
     if not asks_to_build():
-        return []
+        return {}
 
     formulae = [p.name for p in targets if p.kind == PackageKind.FORMULA]
     installed = {p.name for p in repo.cache_mgr.installed_packages(PackageKind.FORMULA)}

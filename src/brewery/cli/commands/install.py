@@ -56,7 +56,7 @@ def install(
 
     with _repository(fresh=True) as repo:
         extras, upgrades, builds = (
-            ([], [], []) if yes else install_extras(repo, names, target)
+            ([], [], {}) if yes else install_extras(repo, names, target)
         )
 
         if extras:

@@ -104,7 +104,7 @@ def _dep_upgrades(
 
 def install_extras(
     repo: Repository, names: list[str], kind: PackageKind | None = None
-) -> tuple[list[str], list[Package], list[str]]:
+) -> tuple[list[str], list[Package], dict[str, list[str]]]:
     """What an install would do beyond the names given.
 
     Args:
@@ -114,8 +114,8 @@ def install_extras(
 
     Returns:
         Tuple of (sorted names of the missing formulae the named formulae and casks
-        need, the installed formulae it would upgrade, the formulae it would ask to
-        build from source).
+        need, the installed formulae it would upgrade, each formula it would ask to
+        build from source -> its missing build deps).
     """
     casks = _casks(repo, names, kind)
     formulae = [n for n in names if n not in casks]

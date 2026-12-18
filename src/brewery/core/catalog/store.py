@@ -14,7 +14,7 @@ from brewery.core.logging import BreweryLogger, get_logger
 
 log: BreweryLogger = get_logger(name=__name__)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _DB_FILENAME = "catalog.db"
 
@@ -63,7 +63,6 @@ CREATE TABLE deps (
     kind TEXT NOT NULL DEFAULT 'runtime',
     PRIMARY KEY (pkg, dep, kind)
 );
-CREATE INDEX idx_deps_dep ON deps(dep);   -- reverse lookup: who needs X
 
 CREATE TABLE alias (alias TEXT PRIMARY KEY, name TEXT NOT NULL);
 
@@ -486,23 +485,8 @@ class Catalog:
 
         return {row["token"]: _cask_from_row(row) for row in rows}
 
-    def deps_of(self, name: str) -> list[str]:
-        """Return the direct dependency names of a formula.
-
-        Args:
-            name: Formula name.
-
-        Returns:
-            Sorted list of dependency names (empty if none/unknown).
-        """
-        rows = self._conn.execute(
-            "SELECT DISTINCT dep FROM deps WHERE pkg = ? ORDER BY dep", (name,)
-        ).fetchall()
-
-        return [row["dep"] for row in rows]
-
     def runtime_deps(self, name: str) -> list[str]:
-        """Return the runtime dependency names of a formula.
+        """Return the direct runtime dependency names of a formula.
 
         Args:
             name: Formula name.
@@ -510,30 +494,35 @@ class Catalog:
         Returns:
             Sorted list of runtime dependency names (empty if none/unknown).
         """
+        return self._deps(name, kind="runtime")
+
+    def build_deps(self, name: str) -> list[str]:
+        """Return the direct build dependency names of a formula.
+
+        Args:
+            name: Formula name.
+
+        Returns:
+            Sorted list of build dependency names (empty if none/unknown).
+        """
+        return self._deps(name, kind="build")
+
+    def _deps(self, name: str, *, kind: str) -> list[str]:
+        """Return the direct dependency names of one kind.
+
+        Args:
+            name: Formula name.
+            kind: The kind of dependency, "runtime" or "build".
+
+        Returns:
+            Sorted list of dependency names (empty if none/unknown).
+        """
         rows = self._conn.execute(
-            "SELECT DISTINCT dep FROM deps WHERE pkg = ? AND kind = 'runtime' ORDER BY dep",
-            (name,),
+            "SELECT dep FROM deps WHERE pkg = ? AND kind = ? ORDER BY dep",
+            (name, kind),
         ).fetchall()
 
         return [row["dep"] for row in rows]
-
-    def used_by(self, name: str) -> list[str]:
-        """Return the names of formulae that depend on the given package.
-
-        Uses the reverse index on deps(dep). This is the catalog view of
-        reverse dependencies (every dependent, installed or not).
-
-        Args:
-            name: Dependency name to look up dependents for.
-
-        Returns:
-            Sorted list of dependent package names.
-        """
-        rows = self._conn.execute(
-            "SELECT DISTINCT pkg FROM deps WHERE dep = ? ORDER BY pkg", (name,)
-        ).fetchall()
-
-        return [row["pkg"] for row in rows]
 
     def resolve_alias(self, name: str) -> str:
         """Resolve a possible alias to its canonical formula name.

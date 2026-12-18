@@ -128,7 +128,7 @@ class TestPromptBranches:
     ) -> None:
         """Test that both prompt branches ask about builds and forward a decline."""
         calls = upgrades(upgraded=[_pkg("wget")])
-        monkeypatch.setattr(upgrade_mod, "upgrade_builds", lambda *a, **k: ["wget"])
+        monkeypatch.setattr(upgrade_mod, "upgrade_builds", lambda *a, **k: {"wget": []})
 
         result = run(args, input="y\nn\n")
 

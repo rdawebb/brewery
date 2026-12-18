@@ -34,6 +34,10 @@ class CatalogSource(Protocol):
         """Direct runtime dependency names for a formula."""
         ...
 
+    def build_deps(self, name: str) -> list[str]:
+        """Direct build dependency names for a formula."""
+        ...
+
     def aliases_of(self, name: str) -> list[str]:
         """Aliases that resolve to a formula."""
         ...
@@ -162,6 +166,17 @@ class CatalogAdapter:  # Implements orchestrator.CatalogPort
             A list of canonical names of its direct runtime dependencies.
         """
         return self._catalog.runtime_deps(name)
+
+    def build_deps(self, name: str) -> list[str]:
+        """Direct build dependency names for a formula.
+
+        Args:
+            name: The canonical formula name.
+
+        Returns:
+            A list of canonical names of its direct build dependencies.
+        """
+        return self._catalog.build_deps(name)
 
     def aliases_of(self, name: str) -> list[str]:
         """Aliases that resolve to this formula (reverse of the alias table).

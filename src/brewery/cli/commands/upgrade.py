@@ -66,7 +66,7 @@ def upgrade(
     kind: PackageKind | None = kind_from_flags(formula, cask)
 
     with _repository(fresh=True) as repo:
-        builds: list[str] = []
+        builds: dict[str, list[str]] = {}
         selected = None  # The prompt's selection, reused by the run
         if yes:
             sys.stdout.write("\n")

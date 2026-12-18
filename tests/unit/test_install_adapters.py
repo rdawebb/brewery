@@ -73,6 +73,19 @@ class MockCatalog:
 
         return [f"{name}-dep"]
 
+    def build_deps(self, name: str) -> list[str]:
+        """Record the call and return a single predictable build dependency.
+
+        Args:
+            name: The formula name.
+
+        Returns:
+            A list containing `"<name>-build-dep"`.
+        """
+        self.calls.append(("build_deps", name))
+
+        return [f"{name}-build-dep"]
+
     def aliases_of(self, name: str) -> list[str]:
         """Record the call and return a single predictable alias.
 
@@ -150,6 +163,7 @@ async def test_catalog_methods_delegate_to_the_catalog() -> None:
     assert adapter.get_formula("wget") == "row:wget"
     assert adapter.resolve_alias("py") == "canon:py"
     assert adapter.runtime_deps("wget") == ["wget-dep"]
+    assert adapter.build_deps("wget") == ["wget-build-dep"]
     assert adapter.aliases_of("openssl@3") == ["openssl@3-alias"]
     assert ("get_formula", "wget") in catalog.calls
     assert ("aliases_of", "openssl@3") in catalog.calls
@@ -422,23 +436,30 @@ class TestRepoBottle:
     @pytest.mark.parametrize(
         ("platform", "choice", "builds"),
         [
-            (Platform("amd64", "macos", macos_major=15), "prompt", ["zlib"]),
-            (Platform("amd64", "macos", macos_major=15), "always", []),
-            (Platform("amd64", "macos", macos_major=15), "never", []),
-            (Platform("arm64", "macos", macos_major=15), "prompt", []),
+            (Platform("amd64", "macos", macos_major=15), "prompt", {"zlib": ["ninja"]}),
+            (Platform("amd64", "macos", macos_major=15), "always", {}),
+            (Platform("amd64", "macos", macos_major=15), "never", {}),
+            (Platform("arm64", "macos", macos_major=15), "prompt", {}),
         ],
     )
     async def test_source_builds_lists_what_no_bottle_covers(
-        self, catalog, monkeypatch, platform, choice, builds
+        self, catalog, monkeypatch, tmp_path, platform, choice, builds
     ) -> None:
-        """Test that only an Intel Mac set to ask lists builds, a repo bottle aside."""
+        """Test that only an Intel Mac set to ask lists builds, a repo bottle aside.
+
+        Each comes with the build deps it's missing: zlib's pkgconf is installed.
+        """
+        (tmp_path / "INSTALL_RECEIPT.json").write_text("{}")
         catalog.write_formulae(
             [
                 formula_dict("cmake", version="4.5.1"),  # Poured from the repo
                 formula_dict("zlib"),
                 formula_dict("wget", bottle_url="https://x", bottle_sha256="abc"),
             ],
-            [],
+            [
+                {"pkg": "zlib", "dep": "ninja", "kind": "build"},
+                {"pkg": "zlib", "dep": "pkgconf", "kind": "build"},
+            ],
             [],
         )
         monkeypatch.setattr(pipeline, "current_platform", lambda: platform)
@@ -451,6 +472,10 @@ class TestRepoBottle:
         names = ["cmake", "zlib", "wget", "unknown"]
 
         assert (
-            pipeline.source_builds(names, catalog=catalog, cache_mgr=MockCacheMgr())
+            pipeline.source_builds(
+                names,
+                catalog=catalog,
+                cache_mgr=MockCacheMgr({"pkgconf": str(tmp_path)}),
+            )
             == builds
         )

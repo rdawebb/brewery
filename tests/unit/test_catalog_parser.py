@@ -380,11 +380,43 @@ class TestParseFormula:
     def test_since_newer_than_bottle_tag_adds_dep(self) -> None:
         """Test that a pour of an older-macOS bottle needs the bounded deps.
 
-        Unbounded, build and test entries are skipped.
+        Unbounded and test entries are skipped, and so are build ones: they go by
+        the host, which is new enough here.
         """
         obj = self._umf_obj({"sonoma": {"url": "u"}})
         _, deps, _ = _parsed_formula(obj, platform=Platform("amd64", "macos", 15))
         assert [d["dep"] for d in deps] == ["sqlite", "jq"]
+
+    def test_build_deps_are_build_rows(self) -> None:
+        """Test that build deps, and macOS ones the host is too old for, are kept apart.
+
+        A dep tagged build and test is a build dep; a test-only one is dropped.
+        """
+        obj = self._obj(
+            dependencies=["openssl"],
+            build_dependencies=["cmake", "openssl"],
+            test_dependencies=["curl"],
+            uses_from_macos=[
+                {"python": "build"},
+                {"ruby": ["build", "test"]},
+                {"perl": "test"},
+                {"flex": "build"},
+            ],
+            uses_from_macos_bounds=[
+                {"since": "sequoia"},
+                {"since": "sequoia"},
+                {"since": "sequoia"},
+                {},
+            ],
+        )
+        _, deps, _ = _parsed_formula(obj, platform=Platform("amd64", "macos", 14))
+        assert [(d["dep"], d["kind"]) for d in deps] == [
+            ("openssl", "runtime"),
+            ("cmake", "build"),
+            ("openssl", "build"),
+            ("python", "build"),
+            ("ruby", "build"),
+        ]
 
     @pytest.mark.parametrize(
         ("files", "major", "expected"),
@@ -398,7 +430,7 @@ class TestParseFormula:
         """Test that with no bottle, or an `all` one, the host OS decides."""
         obj = self._umf_obj(files)
         _, deps, _ = _parsed_formula(obj, platform=Platform("amd64", "macos", major))
-        assert [d["dep"] for d in deps] == expected
+        assert [d["dep"] for d in deps if d["kind"] == "runtime"] == expected
 
     def test_uses_from_macos_ignored_off_macos(self) -> None:
         """Test that Linux, where brew folds these into deps, adds none."""

@@ -131,6 +131,17 @@ class MockCatalogPort:
         """
         return list(self._deps.get(name, []))
 
+    def build_deps(self, name: str) -> list[str]:
+        """Gets the build dependencies for a formula; the mock's have none.
+
+        Args:
+            name: The name of the formula.
+
+        Returns:
+            An empty list.
+        """
+        return []
+
     def aliases_of(self, name: str) -> list[str]:
         """Gets the aliases for a formula.
 

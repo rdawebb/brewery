@@ -148,7 +148,7 @@ class MockRepoCatalog:
         """
         return self._aliases.get(name, name)
 
-    def deps_of(self, name: str) -> list[str]:
+    def runtime_deps(self, name: str) -> list[str]:
         """Get the dependencies of a formula.
 
         Args:

@@ -380,17 +380,25 @@ def _parse_formula(
     }
 
     dep_names: list[str] = list(obj.get("dependencies") or [])
+    build_names: list[str] = list(obj.get("build_dependencies") or [])
+
     if platform is not None and platform.macos_major is not None:
         # A pour runs against the macOS its bottle was built for; `all`, or against
         # the host for source builds
         codename: str = bottle.tag.removeprefix("arm64_") if bottle else ""
         dep_names += _uses_from_macos_deps(
-            obj=obj, os_major=_CODENAME_MAJORS.get(codename, platform.macos_major)
+            obj=obj,
+            os_major=_CODENAME_MAJORS.get(codename, platform.macos_major),
+            kind="runtime",
+        )
+        build_names += _uses_from_macos_deps(
+            obj=obj, os_major=platform.macos_major, kind="build"
         )
 
-    # Runtime dependencies only (build/optional could be added with other kinds)
     obj_deps: list[dict[str, Any]] = [
-        {"pkg": name, "dep": dep, "kind": "runtime"} for dep in dep_names
+        {"pkg": name, "dep": dep, "kind": kind}
+        for kind, names in (("runtime", dep_names), ("build", build_names))
+        for dep in names
     ]
 
     # Aliases and oldnames both resolve to the canonical name
@@ -406,16 +414,17 @@ def _parse_formula(
     return row, obj_deps, obj_aliases
 
 
-def _uses_from_macos_deps(obj: dict[str, Any], os_major: int) -> list[str]:
-    """The macOS runtime dependencies that Homebrew must supply.
+def _uses_from_macos_deps(obj: dict[str, Any], os_major: int, kind: str) -> list[str]:
+    """The macOS dependencies of one kind that Homebrew must supply.
 
     Dependencies are included only when `since` version is known and is newer than
     `os_major`; unrecognised or absent `since` bounds are treated as available on
-    every macOS version; build and test dependencies are excluded.
+    every macOS version; test-only dependencies are excluded.
 
     Args:
         obj: The formula object, with the host's variation applied.
         os_major: The effective macOS major version.
+        kind: The kind to return, "runtime" or "build".
 
     Returns:
         The dep names Homebrew must supply.
@@ -428,10 +437,14 @@ def _uses_from_macos_deps(obj: dict[str, Any], os_major: int) -> list[str]:
     ):
         if isinstance(entry, dict):
             ((dep, tags),) = entry.items()
-            if {"build", "test"} & ({tags} if isinstance(tags, str) else set(tags)):
-                continue
+            tags = [tags] if isinstance(tags, str) else tags
+
         else:
-            dep = entry
+            dep, tags = entry, []
+
+        entry_kind = next((t for t in ("build", "test") if t in tags), "runtime")
+        if entry_kind != kind:
+            continue
 
         since: int | None = _CODENAME_MAJORS.get((bounds or {}).get("since"))
         if since is not None and since > os_major:

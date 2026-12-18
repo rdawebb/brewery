@@ -221,11 +221,12 @@ def pkg_line(pkg: Package) -> str:
     return f"{pkg.name} {pkg.versions[0] if pkg.versions else ''}"
 
 
-def confirm_builds(builds: list[str], *, yes: bool) -> bool | None:
+def confirm_builds(builds: dict[str, list[str]], *, yes: bool) -> bool | None:
     """Ask once whether to build formulae from source, before the display.
 
     Args:
-        builds: The formulae that would build, from the service's preview.
+        builds: Each formula that would build -> its missing build deps, from the
+            service's preview.
         yes: When true, build without asking.
 
     Returns:
@@ -240,7 +241,7 @@ def confirm_builds(builds: list[str], *, yes: bool) -> bool | None:
 
     print_result(
         f"\n• No bottle for {len(builds)} package(s)\n",
-        builds,
+        (f"{n} (needs {', '.join(d)})" if d else n for n, d in builds.items()),
         style="bold yellow",
     )
 

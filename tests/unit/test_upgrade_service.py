@@ -88,4 +88,4 @@ def test_build_preview_selects_nothing_unless_asked(
     monkeypatch.setattr(upgrade, "asks_to_build", lambda: False)
     wget = _formula("wget", OUTDATED)
 
-    assert upgrade_builds(object(), [wget]) == []  # ty: ignore[invalid-argument-type]
+    assert upgrade_builds(object(), [wget]) == {}  # ty: ignore[invalid-argument-type]

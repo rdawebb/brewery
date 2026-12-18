@@ -162,7 +162,7 @@ class TestInstall:
         monkeypatch.setattr(
             install_mod,
             "install_extras",
-            lambda repo, names, kind: (["libidn2"], upgrades, []),
+            lambda repo, names, kind: (["libidn2"], upgrades, {}),
         )
 
         result = run(["install", "wget"], input="y\n")
@@ -181,12 +181,18 @@ class TestInstall:
         monkeypatch.setattr(
             install_mod,
             "install_extras",
-            lambda repo, names, kind: (["libidn2"], [], ["libidn2", "wget"]),
+            lambda repo, names, kind: (
+                ["libidn2"],
+                [],
+                {"libidn2": [], "wget": ["cmake", "llvm"]},
+            ),
         )
 
         result = run(["install", "wget"], input="y\n" + answer)
 
         assert "No bottle for 2 package(s)" in result.output
+        assert "- libidn2\n" in result.output
+        assert "- wget (needs cmake, llvm)\n" in result.output
         assert "Build 2 from source?" in result.output
         assert calls[0]["build"] is build
 
@@ -194,7 +200,7 @@ class TestInstall:
         """Test that an empty preview asks nothing and tells the run so."""
         calls = installs(installed=[_pkg("wget")])
         monkeypatch.setattr(
-            install_mod, "install_extras", lambda repo, names, kind: ([], [], [])
+            install_mod, "install_extras", lambda repo, names, kind: ([], [], {})
         )
 
         result = run(["install", "wget"], input="y\n")

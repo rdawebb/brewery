@@ -156,6 +156,17 @@ class CatalogPort(Protocol):
         """
         ...
 
+    def build_deps(self, name: str) -> list[str]:
+        """Direct *build* dependency names (deps WHERE kind='build').
+
+        Args:
+            name: The canonical formula name.
+
+        Returns:
+            The names of its direct build dependencies.
+        """
+        ...
+
     def aliases_of(self, name: str) -> list[str]:
         """Aliases that resolve to this formula (reverse of the alias table).
 

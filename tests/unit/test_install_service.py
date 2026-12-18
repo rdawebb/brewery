@@ -208,7 +208,7 @@ def test_preview_leaves_out_what_a_pin_holds_back() -> None:
     assert {p.name for p in upgrades} == {"z3", "llvm"}
 
     llvm.status |= PackageStatus.PINNED
-    assert install_extras(repo, ["app"], PackageKind.CASK) == ([], [], [])
+    assert install_extras(repo, ["app"], PackageKind.CASK) == ([], [], {})
 
 
 async def test_casks_reuse_the_plan_unless_a_pin_holds_one_back(

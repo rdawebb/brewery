@@ -77,8 +77,8 @@ def asks_to_build() -> bool:
 
 def source_builds(
     names: Iterable[str], *, catalog: CatalogSource, cache_mgr: InstalledSource
-) -> list[str]:
-    """Formula names that would need a source build because no usable bottle is available.
+) -> dict[str, list[str]]:
+    """The formulae no usable bottle covers, so a run would build them from source.
 
     Empty unless `asks_to_build`.
 
@@ -88,20 +88,20 @@ def source_builds(
         cache_mgr: Installed-state cache, for the adapter.
 
     Returns:
-        The names that would build, sorted.
+        Each name that would build, sorted -> its build deps not yet installed.
     """
     if not asks_to_build():
-        return []
+        return {}
 
     adapter = _catalog_adapter(catalog, cache_mgr, current_platform(), load_settings())
 
     # Unknown formulae go to brew, so not counted
-    return sorted(
-        n
-        for n in set(names)
+    return {
+        n: [d for d in adapter.build_deps(n) if not adapter.is_satisfied(d)]
+        for n in sorted(set(names))
         if (fr := adapter.get_formula(n)) is not None
         and not (fr.bottle_url and fr.bottle_sha256)
-    )
+    }
 
 
 def build_orchestrator(
