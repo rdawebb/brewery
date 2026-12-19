@@ -9,15 +9,19 @@ from typing import TYPE_CHECKING
 from brewery.core.config import BreweryENV
 from brewery.core.decorators import log_operation
 from brewery.core.deps import outdated_group, runtime_closure
+from brewery.core.host import current_platform, is_intel_mac
 from brewery.core.models import Notes, Package, PackageKind, PackageStatus
 from brewery.core.repo import Repository
 from brewery.core.shell import run_brew
 from brewery.providers import brew
 from brewery.providers.base import PackageBackend
-from brewery.providers.pipeline import asks_to_build, run_upgrade, source_builds
+from brewery.providers.pipeline import run_upgrade
 from brewery.services.cask import upgrade_casks
+from brewery.services.install import preview_builds
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from brewery.providers.orchestrator import InstallReport, ProgressPort
 
 UpgradeOutcome = tuple[list[Package], list[Package], Notes, Notes]
@@ -308,7 +312,7 @@ def select_upgrade(
 def upgrade_builds(repo: Repository, targets: list[Package]) -> dict[str, list[str]]:
     """Formulae (and deps) that would be built when upgrading `targets`.
 
-    Walks nothing unless `asks_to_build`, so other hosts and settings skip it.
+    Walks nothing off Intel macOS, the only host that builds.
 
     Args:
         repo: The data facade, for the catalog and installed state.
@@ -318,7 +322,7 @@ def upgrade_builds(repo: Repository, targets: list[Package]) -> dict[str, list[s
         Each name that would build, from the targets and the deps they'd add -> its
         missing build deps.
     """
-    if not asks_to_build():
+    if not is_intel_mac(current_platform()):
         return {}
 
     formulae = [p.name for p in targets if p.kind == PackageKind.FORMULA]
@@ -330,11 +334,7 @@ def upgrade_builds(repo: Repository, targets: list[Package]) -> dict[str, list[s
         include_roots=False,
     )
 
-    return source_builds(
-        [*formulae, *(deps - installed)],
-        catalog=repo.catalog,
-        cache_mgr=repo.cache_mgr,
-    )
+    return preview_builds(repo, [*formulae, *(deps - installed)])
 
 
 @log_operation(event_prefix="upgrade_packages", log_args=["names", "kind"])
@@ -350,6 +350,7 @@ async def upgrade_packages(
     progress: ProgressPort | None = None,
     caveats: Notes | None = None,
     build: bool | None = None,
+    hold: Collection[str] = (),
     selected: tuple[list[Package], list[Package], Notes, Notes] | None = None,
 ) -> UpgradeOutcome:
     """Upgrade packages and report upgraded, up-to-date, advisories, failures.
@@ -370,6 +371,7 @@ async def upgrade_packages(
             filled even when the run fails.
         build: Whether the user agreed to build from source under `prompt`, or None
             when nothing asked; declined, those formulae and their dependents fail.
+        hold: Formulae not to build, as the bottle repo's bottle is on its way.
         selected: What `select_upgrade` chose for the prompt.
 
     Returns:
@@ -403,6 +405,7 @@ async def upgrade_packages(
                 env=env,
                 progress=progress,
                 build=build,
+                hold=hold,
             )
         )
 

@@ -53,6 +53,7 @@ def installs(monkeypatch):
                     "kind": kind,
                     "progress": progress,
                     "build": kwargs.get("build"),
+                    "hold": kwargs.get("hold"),
                 }
             )
             kwargs["caveats"].extend(caveats)  # Kept even by a run that then fails
@@ -208,17 +209,51 @@ class TestInstall:
         assert "from source?" not in result.output
         assert calls[0]["build"] is None
 
-    def test_yes_builds_without_asking(self, run, installs, monkeypatch) -> None:
-        """Test that --yes skips the preview and lets the run build."""
+    def test_yes_builds_without_asking_but_holds_pending(
+        self, run, installs, monkeypatch
+    ) -> None:
+        """Test that --yes builds unasked, bar what the bottle repo is about to publish."""
         calls = installs(installed=[_pkg("wget")])
         monkeypatch.setattr(
-            install_mod, "install_extras", lambda *a: pytest.fail("previewed")
+            install_mod,
+            "install_extras",
+            lambda *a: (["node"], [], {"node": [], "wget": []}),
+        )
+        monkeypatch.setattr(
+            install_mod, "pending_bottles", lambda b, **k: {"node": "26.15.0"}
         )
 
         result = run(["install", "--yes", "wget"])
 
         assert "from source?" not in result.output
+        assert "Would also install" not in result.output
         assert calls[0]["build"] is True
+        assert calls[0]["hold"] == {"node"}
+
+    @pytest.mark.parametrize(
+        ("answer", "hold"), [("y\n", set()), ("n\n", {"node"}), ("\n", {"node"})]
+    )
+    def test_pending_bottles_get_their_own_prompt(
+        self, run, installs, monkeypatch, answer, hold
+    ) -> None:
+        """Test that a build the repo's bottle would spare is asked about apart."""
+        calls = installs(installed=[_pkg("wget")])
+        monkeypatch.setattr(
+            install_mod,
+            "install_extras",
+            lambda *a: (["node"], [], {"node": [], "wget": []}),
+        )
+        monkeypatch.setattr(
+            install_mod, "pending_bottles", lambda b, **k: {"node": "26.15.0"}
+        )
+
+        result = run(["install", "wget"], input="y\ny\n" + answer)
+
+        assert "Build 1 from source?" in result.output
+        assert "node (bottle repo has 26.15.0)" in result.output
+        assert "Build 1 anyway?" in result.output
+        assert calls[0]["build"] is True
+        assert calls[0]["hold"] == hold
 
     def test_accepting_the_prompt_proceeds(self, run, installs) -> None:
         """Test that answering yes reaches the service."""

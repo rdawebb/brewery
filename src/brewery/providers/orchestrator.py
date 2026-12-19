@@ -369,6 +369,8 @@ class InstallConfig:
     build_from_source: bool = False  # Build when no bottle can be poured
     # The note's hint for an unbottled formula when building is off
     build_hint: str = f"to build from source: {BUILD_CMD} prompt/always"
+    # Unbottled formulae to defer, as the bottle repo will likely provide it soon
+    hold: frozenset[str] = frozenset()
 
     @property
     def cellar(self) -> Path:
@@ -655,11 +657,14 @@ class Orchestrator:
         if not to_install:
             return report
 
-        # Each build waits for its build deps, poured first; with building off or
-        # declined, an unbottled formula is doomed, so nothing joins
+        # Each build waits for its build deps, poured first; with building off/declined,
+        # or the formula held, an unbottled formula is doomed, so nothing joins
+        hold = self.cfg.hold
         builds: set[str] = set()
+
         if self.cfg.build_from_source:
-            to_install, builds = with_build_deps(to_install, self.catalog)
+            todo, builds = with_build_deps(to_install - hold, self.catalog)
+            to_install = todo | (to_install & hold)
 
         self.progress.begin(len(to_install))
 
@@ -688,16 +693,21 @@ class Orchestrator:
 
         formulae = {n: self.catalog.get_formula(n) for n in to_install}
 
-        # Skip downloads if build-from-source is off
-        doomed: set[str] = set()
-        if not self.cfg.build_from_source:
-            dependents = {n: [m for m in graph if n in graph[m]] for n in graph}
-            doomed = runtime_closure(
-                (n for n, fr in formulae.items() if fr and not _bottle_ref(n, fr)),
-                dependents.__getitem__,
-                str,
-                include_roots=False,
-            )
+        # Skip everything depending, directly or not, on an unbottled formula that
+        # won't be built (held, or source builds off)
+        dependents = {n: [m for m in graph if n in graph[m]] for n in graph}
+        doomed = runtime_closure(
+            (
+                n
+                for n, fr in formulae.items()
+                if fr
+                and not _bottle_ref(n, fr)
+                and (n in hold or not self.cfg.build_from_source)
+            ),
+            dependents.__getitem__,
+            str,
+            include_roots=False,
+        )
 
         # Start every download up front; installs gate on each one individually
         fetch: dict[str, asyncio.Task] = {
@@ -768,7 +778,15 @@ class Orchestrator:
         return report
 
     def _closure(self, names: Iterable[str], *, include_roots: bool) -> set[str]:
-        """The transitive runtime-dependency closure of `names`; see `runtime_closure`."""
+        """The transitive runtime-dependency closure of `names`; see `runtime_closure`.
+
+        Args:
+            names: The formula names to walk from; aliases are resolved.
+            include_roots: Whether `names` themselves are part of the result.
+
+        Returns:
+            The set of canonical names in the closure.
+        """
         return runtime_closure(
             names,
             self.catalog.runtime_deps,
@@ -1042,8 +1060,17 @@ class Orchestrator:
                 takes `build_hint`.
 
         Returns:
-            BREW_BUILD, or FAILED when the build is off or fails.
+            BREW_BUILD, or FAILED when the build is off, held or fails.
         """
+        if name in self.cfg.hold:
+            report.add_note(
+                name,
+                f"{reason} - the bottle repo's is on its way: run this again later, "
+                "or without --yes to build it now",
+            )
+
+            return Outcome.FAILED
+
         if not self.cfg.build_from_source:
             hint = (
                 self.cfg.build_hint

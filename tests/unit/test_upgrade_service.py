@@ -81,11 +81,11 @@ def test_target_linked_to_a_pin_is_held_back() -> None:
     assert [name for name, _ in held] == ["rust"]
 
 
-def test_build_preview_selects_nothing_unless_asked(
+def test_build_preview_selects_nothing_off_intel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Test that a host or setting that never asks skips the dependency walk."""
-    monkeypatch.setattr(upgrade, "asks_to_build", lambda: False)
+    """Test that a host that never builds skips the dependency walk."""
+    monkeypatch.setattr(upgrade, "is_intel_mac", lambda _: False)
     wget = _formula("wget", OUTDATED)
 
     assert upgrade_builds(object(), [wget]) == {}  # ty: ignore[invalid-argument-type]

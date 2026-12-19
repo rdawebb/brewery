@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from urllib.parse import quote
 
 import httpx2
 
 from brewery import __version__
+from brewery.core.catalog.parser import load_repo_bottles
 from brewery.core.errors import CatalogFetchError
-from brewery.core.host import Platform, is_intel_mac
+from brewery.core.host import Platform, current_platform, is_intel_mac
 from brewery.core.logging import BreweryLogger, get_logger
+from brewery.core.settings import load_settings
+
+if TYPE_CHECKING:
+    from brewery.core.catalog.store import Catalog
 
 log: BreweryLogger = get_logger(name=__name__)
 
@@ -254,6 +260,38 @@ async def fetch_single_formula(
         )
 
     return response.content
+
+
+def recheck_repo(catalog: Catalog) -> bool:
+    """Fetch the bottle repository feed, regardless of when it was last checked.
+
+    The repository may publish a bottle after core bumps its formula, so a recent
+    check can miss the update; if fetching fails, the catalog is left unchanged.
+
+    Args:
+        catalog: The catalog store to refresh.
+
+    Returns:
+        True if the feed reports a change; otherwise, False; a changed feed is
+            loaded into the catalog only if the response includes a body.
+    """
+    url = load_settings().bottles.repo_url
+    if not (url and is_intel_mac(current_platform())):
+        return False
+
+    feed = repo_feed(url)
+    try:
+        result = asyncio.run(fetch_feed(feed, *read_validators(catalog, feed)))
+        if result.modified and result.body is not None:
+            load_repo_bottles(catalog, result.body)
+
+        store_validators(catalog, result)
+
+    except CatalogFetchError as e:
+        log.warning(event="repo_recheck_failed", error=str(e))
+        return False
+
+    return result.modified
 
 
 def read_validators(

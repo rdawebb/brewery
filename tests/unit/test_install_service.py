@@ -238,3 +238,30 @@ async def test_casks_reuse_the_plan_unless_a_pin_holds_one_back(
     llvm.status |= PackageStatus.PINNED
     await install.install_packages(repo, ["app", "ok"], kind=PackageKind.CASK)
     assert seen == {"names": ["ok"], "plan": None}
+
+
+@pytest.mark.parametrize(
+    ("changed", "asks", "want"),
+    [(True, True, {}), (False, True, {"node": []}), (True, False, {})],
+)
+def test_a_build_rechecks_the_repo_first(
+    monkeypatch: pytest.MonkeyPatch, changed, asks, want
+) -> None:
+    """Test that a would-be build re-fetches the repo's index, on any setting.
+
+    A changed index is walked again, and only `prompt` gets builds to ask about.
+    """
+    walks: list[list[str]] = []
+    monkeypatch.setattr(
+        install,
+        "source_builds",
+        lambda names, **k: (
+            walks.append(names) or ({} if len(walks) > 1 else {"node": []})
+        ),
+    )
+    monkeypatch.setattr(install, "recheck_repo", lambda catalog: changed)
+    monkeypatch.setattr(install, "asks_to_build", lambda: asks)
+    repo = SimpleNamespace(catalog=None, cache_mgr=None)
+
+    assert install.preview_builds(repo, ["node"]) == want  # ty: ignore[invalid-argument-type]
+    assert len(walks) == (2 if changed else 1)

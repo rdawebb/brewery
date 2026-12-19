@@ -84,6 +84,7 @@ async def install_casks(
     caveats: Notes | None = None,
     plan: CaskPlan | None = None,
     build: bool | None = None,
+    hold: Collection[str] = (),
 ) -> Notes:
     """Install every named cask, natively where possible, the rest through brew.
 
@@ -111,6 +112,7 @@ async def install_casks(
         plan: The plan `cask_formulae` made for exactly `names`, walked if omitted.
         build: Whether the user agreed to build from source under `prompt`,
             or None when nothing asked.
+        hold: Formulae not to build, as the bottle repo's bottle is on its way.
 
     Returns:
         A (token, reason) note per cask left alone because it was locked or the
@@ -161,6 +163,7 @@ async def install_casks(
                 env=env,
                 progress=progress,
                 build=build,
+                hold=hold,
             )
         )
         fetches.append(formula_run)  # Cancelled with the downloads on a failure
@@ -578,6 +581,7 @@ async def _install_formulae(
     env: BreweryENV,
     progress: ProgressPort,
     build: bool | None,
+    hold: Collection[str],
 ) -> dict[str, str]:
     """Install formulae for casks, and any requested with them, through the pipeline.
 
@@ -591,6 +595,7 @@ async def _install_formulae(
         progress: The progress sink.
         build: Whether the user agreed to build from source under `prompt`,
             or None when nothing asked.
+        hold: Formulae not to build, as the bottle repo's bottle is on its way.
 
     Returns:
         Each name that didn't install, with why.
@@ -610,6 +615,7 @@ async def _install_formulae(
             env=env,
             progress=progress,
             build=build,
+            hold=hold,
         )
 
     except BrewError as exc:

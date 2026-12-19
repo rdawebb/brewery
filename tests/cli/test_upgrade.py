@@ -50,6 +50,7 @@ def upgrades(monkeypatch):
                     "greedy": greedy,
                     "progress": progress,
                     "build": kwargs.get("build"),
+                    "hold": kwargs.get("hold"),
                     "selected": kwargs.get("selected"),
                 }
             )
@@ -121,6 +122,25 @@ class TestPromptBranches:
         assert result.exit_code == 0
         assert seen == [True, True]  # The listing, then the selection
         assert calls[0]["greedy"] is True
+
+    def test_yes_holds_what_the_bottle_repo_is_about_to_publish(
+        self, run, upgrades, monkeypatch
+    ) -> None:
+        """Test that --yes builds unasked, but leaves a pending repo bottle to come."""
+        calls = upgrades(upgraded=[_pkg("wget")])
+        monkeypatch.setattr(
+            upgrade_mod, "upgrade_builds", lambda *a: {"node": [], "wget": []}
+        )
+        monkeypatch.setattr(
+            upgrade_mod, "pending_bottles", lambda b, **k: {"node": "26.15.0"}
+        )
+
+        result = run(["upgrade", "--yes"])
+
+        assert "from source?" not in result.output
+        assert calls[0]["build"] is True
+        assert calls[0]["hold"] == {"node"}
+        assert calls[0]["selected"] is not None
 
     @pytest.mark.parametrize("args", [["upgrade"], ["upgrade", "wget"]])
     def test_source_builds_are_confirmed_before_the_run(

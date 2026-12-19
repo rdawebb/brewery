@@ -28,6 +28,7 @@ from brewery.cli.output import (
 from brewery.cli.progress import make_reporter
 from brewery.core.errors import PinnedPackageWarning
 from brewery.core.models import Notes, Package, PackageKind
+from brewery.providers.pipeline import pending_bottles
 from brewery.services.upgrade import (
     select_upgrade,
     upgrade_builds,
@@ -66,10 +67,11 @@ def upgrade(
     kind: PackageKind | None = kind_from_flags(formula, cask)
 
     with _repository(fresh=True) as repo:
-        builds: dict[str, list[str]] = {}
-        selected = None  # The prompt's selection, reused by the run
         if yes:
             sys.stdout.write("\n")
+            # Selected now, so the preview re-checks the bottle repo
+            selected = select_upgrade(repo, names, kind, greedy)
+            builds = upgrade_builds(repo, selected[0])
 
         elif names:
             # The outdated formulae linked to the named ones go too
@@ -113,7 +115,9 @@ def upgrade(
             selected = select_upgrade(repo, None, kind, greedy)
             builds = upgrade_builds(repo, selected[0])
 
-        build = confirm_builds(builds, yes=yes)
+        build, hold = confirm_builds(
+            builds, pending_bottles(builds, catalog=repo.catalog), yes=yes
+        )
         reporter = make_reporter(console)
         caveats: Notes = []
 
@@ -128,6 +132,7 @@ def upgrade(
                         progress=reporter,
                         caveats=caveats,
                         build=build,
+                        hold=hold,
                         selected=selected,
                     )
                 )

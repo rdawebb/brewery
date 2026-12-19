@@ -221,36 +221,64 @@ def pkg_line(pkg: Package) -> str:
     return f"{pkg.name} {pkg.versions[0] if pkg.versions else ''}"
 
 
-def confirm_builds(builds: dict[str, list[str]], *, yes: bool) -> bool | None:
-    """Ask once whether to build formulae from source, before the display.
+def confirm_builds(
+    builds: dict[str, list[str]], pending: dict[str, str], *, yes: bool
+) -> tuple[bool | None, set[str]]:
+    """Ask whether to build packages from source and identify any to defer.
+
+    Packages in `pending` have a bottle expected from the bottle repository;
+    they are prompted about separately and, by default, held back.
 
     Args:
-        builds: Each formula that would build -> its missing build deps, from the
-            service's preview.
-        yes: When true, build without asking.
+        builds: Packages that lack a bottle and would be built, mapped to their
+            missing build dependencies.
+        pending: Packages in `builds` for which the bottle repository has a
+            previous version available, mapped to that version.
+        yes: If true, skip prompts and allow source builds, except for packages
+            in `pending`, which are returned for deferral.
 
     Returns:
-        True if the run may build from source, False if the user declined, None
-        when there was nothing to ask about.
+        Tuple of (True if the run may build from source, False if the user
+        declined, None when there was nothing to ask about; the formulae to leave
+        for the repo's bottle).
     """
+    hold = set(pending)
     if yes:
-        return True
+        return True, hold
 
-    if not builds:
-        return None
+    build: bool | None = None
+    if now := {n: d for n, d in builds.items() if n not in pending}:
+        print_result(
+            f"\n• No bottle for {len(now)} package(s)\n",
+            (f"{n} (needs {', '.join(d)})" if d else n for n, d in now.items()),
+            style="bold yellow",
+        )
+        build = confirm_or_cancel(
+            f"Build {len(now)} from source? This can take hours",
+            yes=False,
+            default=False,
+            cancel_msg="• Not building: those and what needs them will fail\n",
+        )
+        if not build:
+            return False, hold
+
+    if not pending:
+        return build, hold
 
     print_result(
-        f"\n• No bottle for {len(builds)} package(s)\n",
-        (f"{n} (needs {', '.join(d)})" if d else n for n, d in builds.items()),
+        f"\n• Bottle on its way for {len(pending)} package(s)\n",
+        (f"{n} (bottle repo has {v})" for n, v in pending.items()),
         style="bold yellow",
     )
-
-    return confirm_or_cancel(
-        f"Build {len(builds)} from source? This can take hours",
+    if confirm_or_cancel(
+        f"Build {len(pending)} anyway? This can take hours",
         yes=False,
         default=False,
-        cancel_msg="• Not building: those and what needs them will fail\n",
-    )
+        cancel_msg="• Not building: run this again once the bottle is out\n",
+    ):
+        return True, set()
+
+    return build, hold
 
 
 def print_result(

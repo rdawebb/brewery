@@ -81,7 +81,7 @@ def source_builds(
 ) -> dict[str, list[str]]:
     """The formulae no usable bottle covers, so a run would build them from source.
 
-    Empty unless `asks_to_build`.
+    Empty on any platform other than Intel macOS.
 
     Args:
         names: Canonical names of the formulae a run would pour.
@@ -92,10 +92,11 @@ def source_builds(
         Each name that would build, sorted -> its build deps not yet installed;
         build deps with no bottle of their own are listed too.
     """
-    if not asks_to_build():
+    plat = current_platform()
+    if not is_intel_mac(plat):
         return {}
 
-    adapter = _catalog_adapter(catalog, cache_mgr, current_platform(), load_settings())
+    adapter = _catalog_adapter(catalog, cache_mgr, plat, load_settings())
 
     # Unknown formulae go to brew, so not counted
     _, builds = with_build_deps(names, adapter)
@@ -103,6 +104,34 @@ def source_builds(
     return {
         n: [d for d in adapter.build_deps(n) if not adapter.is_satisfied(d)]
         for n in sorted(builds)
+    }
+
+
+def pending_bottles(names: Iterable[str], *, catalog: CatalogSource) -> dict[str, str]:
+    """Return matching repository bottle versions for formulae that would build.
+
+    Only returns entries when running on an Intel Mac with repository URL configured;
+    a formula is included if the catalog has a repository bottle for it whose tag is
+    valid for the current platform.
+
+    Args:
+        names: Canonical names of formulae that would otherwise build.
+        catalog: Catalog used to look up repository bottles.
+
+    Returns:
+        A mapping of formula names -> versions of their matching repo bottles;
+        empty when the platform or settings are unsupported.
+    """
+    plat, settings = current_platform(), load_settings()
+    if plat is None or not (is_intel_mac(plat) and settings.bottles.repo_url):
+        return {}
+
+    tags = candidate_tags(plat)
+
+    return {
+        n: rb.version
+        for n in names
+        if (rb := catalog.get_repo_bottle(n)) is not None and rb.tag in tags
     }
 
 
@@ -116,6 +145,7 @@ def build_orchestrator(
     run_brew: RunBrew,
     progress: ProgressPort | None = None,
     build: bool | None = None,
+    hold: Iterable[str] = (),
 ) -> Orchestrator:
     """Assemble an Orchestrator bound to an open client and the given ports.
 
@@ -131,6 +161,7 @@ def build_orchestrator(
         progress: Optional progress sink forwarded to the Orchestrator.
         build: Whether the user agreed to build from source under `prompt`, or
             None when nothing asked.
+        hold: Formulae not to build, as the bottle repo's bottle is on its way.
 
     Returns:
         A configured Orchestrator.
@@ -150,6 +181,7 @@ def build_orchestrator(
         staging_root=env.prefix / "var" / "homebrew" / ".staging",
         build_from_source=choice == "always" or (choice == "prompt" and build is True),
         build_hint=hint,
+        hold=frozenset(hold),
     )
 
     adapter = _catalog_adapter(catalog, cache_mgr, plat, settings)
@@ -191,6 +223,7 @@ async def run_install(
     env: BreweryENV | None = None,
     progress: ProgressPort | None = None,
     build: bool | None = None,
+    hold: Iterable[str] = (),
 ) -> InstallReport:
     """Install `names` via the native pipeline, brew-falling-back per formula.
 
@@ -206,6 +239,7 @@ async def run_install(
         progress: Optional progress sink forwarded to the Orchestrator.
         build: Whether the user agreed to build from source under `prompt`, or
             None when nothing asked.
+        hold: Formulae not to build, as the bottle repo's bottle is on its way.
 
     Returns:
         The InstallReport (per-formula outcomes).
@@ -222,6 +256,7 @@ async def run_install(
             run_brew=run_brew,
             progress=progress,
             build=build,
+            hold=hold,
         )
 
         return await orchestrator.install(names, old_kegs, deps or ())
@@ -238,6 +273,7 @@ async def run_upgrade(
     env: BreweryENV | None = None,
     progress: ProgressPort | None = None,
     build: bool | None = None,
+    hold: Iterable[str] = (),
 ) -> InstallReport:
     """Upgrade `names` via the native pipeline, brew-falling-back per formula.
 
@@ -252,6 +288,7 @@ async def run_upgrade(
         progress: Optional progress sink forwarded to the Orchestrator.
         build: Whether the user agreed to build from source under `prompt`, or
             None when nothing asked.
+        hold: Formulae not to build, as the bottle repo's bottle is on its way.
 
     Returns:
         The InstallReport (per-formula outcomes).
@@ -268,6 +305,7 @@ async def run_upgrade(
             run_brew=run_brew,
             progress=progress,
             build=build,
+            hold=hold,
         )
 
         return await orch.upgrade(names, old_kegs)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from brewery.core.catalog.api import recheck_repo
 from brewery.core.config import BreweryENV
 from brewery.core.decorators import log_operation
 from brewery.core.deps import outdated_group, runtime_closure
@@ -13,10 +14,12 @@ from brewery.core.repo import Repository
 from brewery.core.shell import run_brew
 from brewery.providers import brew
 from brewery.providers.base import PackageBackend
-from brewery.providers.pipeline import run_install, source_builds
+from brewery.providers.pipeline import asks_to_build, run_install, source_builds
 from brewery.services.cask import cask_formulae, install_casks
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from brewery.providers.orchestrator import ProgressPort
 
 
@@ -102,6 +105,28 @@ def _dep_upgrades(
     return list(upgrades.values()), held
 
 
+def preview_builds(repo: Repository, names: list[str]) -> dict[str, list[str]]:
+    """Preview which formulae would need to be built from source.
+
+    Rechecks the bottle repo if any source builds are initially needed, then
+    recalculates the result in case a bottle has since been published; the result
+    is returned only when the current settings ask before a source build.
+
+    Args:
+        repo: Repository access for the catalog and cache manager.
+        names: Canonical names of the formulae being considered.
+
+    Returns:
+        A mapping of formula names -> missing build deps, or empty when no build
+        confirmation is needed.
+    """
+    builds = source_builds(names, catalog=repo.catalog, cache_mgr=repo.cache_mgr)
+    if builds and recheck_repo(repo.catalog):
+        builds = source_builds(names, catalog=repo.catalog, cache_mgr=repo.cache_mgr)
+
+    return builds if asks_to_build() else {}
+
+
 def install_extras(
     repo: Repository, names: list[str], kind: PackageKind | None = None
 ) -> tuple[list[str], list[Package], dict[str, list[str]]]:
@@ -135,11 +160,7 @@ def install_extras(
         include_roots=True,
     )
 
-    builds = source_builds(
-        [*(deps - installed), *(p.name for p in upgrades)],
-        catalog=repo.catalog,
-        cache_mgr=repo.cache_mgr,
-    )
+    builds = preview_builds(repo, [*(deps - installed), *(p.name for p in upgrades)])
 
     return sorted(deps - installed - typed), upgrades, builds
 
@@ -156,6 +177,7 @@ async def install_packages(
     progress: ProgressPort | None = None,
     caveats: Notes | None = None,
     build: bool | None = None,
+    hold: Collection[str] = (),
 ) -> tuple[list[Package], Notes]:
     """Install packages and report what the re-scan found.
 
@@ -176,6 +198,7 @@ async def install_packages(
             filled even when the run fails.
         build: Whether the user agreed to build from source under `prompt`, or None
             when nothing asked; declined, those formulae and their dependents fail.
+        hold: Formulae not to build, as the bottle repo's bottle is on its way.
 
     Returns:
         Tuple of (installed packages, (name, reason) failures).
@@ -214,6 +237,7 @@ async def install_packages(
             caveats=caveats,
             plan=plan,
             build=build,
+            hold=hold,
         )
         notes = dict(cask_notes)
 
@@ -228,6 +252,7 @@ async def install_packages(
             env=env,
             progress=progress,
             build=build,
+            hold=hold,
         )
         notes = report.errors
 

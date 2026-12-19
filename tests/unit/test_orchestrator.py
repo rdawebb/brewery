@@ -853,6 +853,29 @@ class TestBuildDeps:
         assert report.outcomes["x"] is Outcome.SKIPPED_DEP_FAILED
         assert report.errors["x"] == "dependency failed: cmake"
 
+    async def test_a_held_build_waits_for_the_repo(self) -> None:
+        """Test that a held formula neither builds nor pulls its build deps in.
+
+        What needs it is skipped, and its note says to come back later.
+        """
+        names = ("x", "cmake", "zlib", "app")
+        cat = MockCatalogPort(
+            {n: MockFormula(n, has_bottle=n != "x") for n in names},
+            {"cmake": ["zlib"], "app": ["x"]},
+            build_deps={"x": ["cmake"]},
+        )
+        brew = MockBrew()
+        cfg = dataclasses.replace(BUILD_CFG, hold=frozenset({"x"}))
+        o = _make(cat, MockDownloader(), MockTab(), brew, {}, cfg=cfg)
+        report = await o.install(["app"])
+
+        assert brew.calls == []
+        assert report.outcomes == {
+            "x": Outcome.FAILED,
+            "app": Outcome.SKIPPED_DEP_FAILED,
+        }
+        assert "bottle repo's is on its way" in report.errors["x"]
+
     async def test_a_build_dep_cycle_falls_back_to_runtime_order(self) -> None:
         """Test that a build dep needing x at runtime drops the build edge, not the run."""
         cat = MockCatalogPort(

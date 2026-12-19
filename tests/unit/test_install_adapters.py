@@ -434,6 +434,25 @@ class TestRepoBottle:
         assert adapter.repo_tab(_CMAKE_SHA) is None
 
     @pytest.mark.parametrize(
+        ("platform", "pending"),
+        [
+            (Platform("amd64", "macos", macos_major=15), {"cmake": "4.5.1"}),
+            (Platform("arm64", "macos", macos_major=15), {}),
+        ],
+    )
+    async def test_pending_bottles_are_what_the_repo_holds_another_version_of(
+        self, catalog, monkeypatch, platform, pending
+    ) -> None:
+        """Test that a repo formula core has moved past is pending, on Intel only."""
+        monkeypatch.setattr(pipeline, "current_platform", lambda: platform)
+        settings = Settings(bottles=BottleSettings(repo_url="https://x"))
+        monkeypatch.setattr(pipeline, "load_settings", lambda: settings)
+
+        names = ["cmake", "zlib"]
+
+        assert pipeline.pending_bottles(names, catalog=catalog) == pending
+
+    @pytest.mark.parametrize(
         ("platform", "choice", "builds"),
         [
             (
@@ -441,15 +460,18 @@ class TestRepoBottle:
                 "prompt",
                 {"ninja": [], "zlib": ["ninja"]},
             ),
-            (Platform("amd64", "macos", macos_major=15), "always", {}),
-            (Platform("amd64", "macos", macos_major=15), "never", {}),
+            (
+                Platform("amd64", "macos", macos_major=15),
+                "never",
+                {"ninja": [], "zlib": ["ninja"]},
+            ),
             (Platform("arm64", "macos", macos_major=15), "prompt", {}),
         ],
     )
     async def test_source_builds_lists_what_no_bottle_covers(
         self, catalog, monkeypatch, tmp_path, platform, choice, builds
     ) -> None:
-        """Test that only an Intel Mac set to ask lists builds, a repo bottle aside.
+        """Test that an Intel Mac lists builds whatever its setting, a repo bottle aside.
 
         Each comes with the build deps it's missing: zlib's pkgconf is installed,
         and ninja, with no bottle either, builds too.

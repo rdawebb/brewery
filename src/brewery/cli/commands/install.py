@@ -27,6 +27,7 @@ from brewery.cli.output import (
 from brewery.cli.progress import make_reporter
 from brewery.core.errors import AlreadyInstalledWarning
 from brewery.core.models import Notes, PackageKind
+from brewery.providers.pipeline import pending_bottles
 from brewery.services.install import install_extras, install_packages
 
 
@@ -55,18 +56,16 @@ def install(
     label = f"{target.value}: " if target else ""
 
     with _repository(fresh=True) as repo:
-        extras, upgrades, builds = (
-            ([], [], {}) if yes else install_extras(repo, names, target)
-        )
+        extras, upgrades, builds = install_extras(repo, names, target)
 
-        if extras:
+        if extras and not yes:
             print_result(
                 f"\n• Would also install {len(extras)} package(s)\n",
                 extras,
                 style="bold yellow",
             )
 
-        if upgrades:
+        if upgrades and not yes:
             print_result(
                 f"\n• Would also upgrade {len(upgrades)} package(s)\n",
                 (f"{p.name} → {p.metadata.get('latest_version')}" for p in upgrades),
@@ -78,7 +77,9 @@ def install(
         ):
             return
 
-        build = confirm_builds(builds, yes=yes)
+        build, hold = confirm_builds(
+            builds, pending_bottles(builds, catalog=repo.catalog), yes=yes
+        )
         reporter = make_reporter(console)
         caveats: Notes = []
 
@@ -92,6 +93,7 @@ def install(
                         progress=reporter,
                         caveats=caveats,
                         build=build,
+                        hold=hold,
                     )
                 )
 
