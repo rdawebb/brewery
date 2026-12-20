@@ -204,7 +204,7 @@ class TestSignatureTransparency:
         help_out = _plain(runner.invoke(_sig_app, ["--help"]).output)
         assert "--cask" in help_out
         assert "--yes" in help_out
-        assert "NAMES" in help_out
+        assert "names" in help_out
         assert "Decorated docstring." in help_out
 
     def test_name_is_preserved_for_known_commands_derivation(self) -> None:

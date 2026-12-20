@@ -268,18 +268,20 @@ class TestInodeGuard:
 
     def test_replaced_lock_file_is_retried(self, monkeypatch, tmp_path) -> None:
         """Test that a single mismatch is retried, and the retry succeeds."""
-        real = os.fstat
+        path = lock_path(tmp_path, "jq")
+        real = Path.stat
         seen = {"n": 0}
 
-        def flaky(fd: int):
-            """Report a mismatching inode on the first check only."""
-            seen["n"] += 1
-            if seen["n"] == 1:
-                return types.SimpleNamespace(st_ino=-1)
+        def flaky(self: Path, **kwargs):
+            """Report a mismatching inode for the lock file on the first check only."""
+            if self == path:
+                seen["n"] += 1
+                if seen["n"] == 1:
+                    return types.SimpleNamespace(st_ino=-1)
 
-            return real(fd)
+            return real(self, **kwargs)
 
-        monkeypatch.setattr(locks.os, "fstat", flaky)
+        monkeypatch.setattr(Path, "stat", flaky)
 
         with formula_lock("jq", prefix=tmp_path):
             pass
@@ -288,9 +290,17 @@ class TestInodeGuard:
 
     def test_endless_replacement_gives_up(self, monkeypatch, tmp_path) -> None:
         """Test that a file that never settles is reported as contention, not held anyway."""
-        monkeypatch.setattr(
-            locks.os, "fstat", lambda _fd: types.SimpleNamespace(st_ino=-1)
-        )
+        path = lock_path(tmp_path, "jq")
+        real = Path.stat
+
+        def replaced(self: Path, **kwargs):
+            """Report a different inode for the lock file on every check."""
+            if self == path:
+                return types.SimpleNamespace(st_ino=-1)
+
+            return real(self, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", replaced)
 
         with (
             pytest.raises(OperationInProgressError),
