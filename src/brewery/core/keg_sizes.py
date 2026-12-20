@@ -7,7 +7,7 @@ import os
 import subprocess
 from pathlib import Path
 
-import orjson
+import msgspec
 
 from brewery.core.config import ensure_cache_dir
 from brewery.core.logging import BreweryLogger, get_logger
@@ -158,9 +158,9 @@ def _load_size_cache(cache_dir: Path) -> dict[str, list]:
         The loaded cache data, or an empty dictionary on error.
     """
     try:
-        data = orjson.loads((cache_dir / _SIZE_CACHE_FILE).read_bytes())
+        data = msgspec.json.decode((cache_dir / _SIZE_CACHE_FILE).read_bytes())
 
-    except (FileNotFoundError, orjson.JSONDecodeError, OSError):
+    except (FileNotFoundError, msgspec.DecodeError, OSError):
         return {}
 
     if not isinstance(data, dict):
@@ -188,7 +188,7 @@ def _save_size_cache(cache_dir: Path, data: dict[str, list]) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
 
     try:
-        tmp.write_bytes(orjson.dumps(data))
+        tmp.write_bytes(msgspec.json.encode(data))
         os.replace(tmp, path)
 
     except OSError as e:

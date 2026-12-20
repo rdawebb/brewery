@@ -10,7 +10,7 @@ import os
 import sys
 import threading
 
-import orjson
+import msgspec
 import pytest
 from _mocks import _RecordingProgress
 from _repo_helpers import _add_alias, _provider_calls, zip_app
@@ -74,12 +74,12 @@ class TestInstall:
         Simulating brew creating the keg (plus a receipt) makes the package show
         up after invalidation, exercising the cache-invalidate-then-rescan path.
         """
-        import orjson
+        import msgspec
 
         keg = mock_env.cellar / "ripgrep" / "14.1.0"
         keg.mkdir(parents=True)
         (keg / "INSTALL_RECEIPT.json").write_bytes(
-            orjson.dumps({"source": {"tap": "homebrew/core"}})
+            msgspec.json.encode({"source": {"tap": "homebrew/core"}})
         )
         installed, failures = await install_packages(
             repo, ["ripgrep"], kind=PackageKind.FORMULA
@@ -114,7 +114,7 @@ class TestInstallFromBottleRepo:
         index["bottles"] = {
             "ripgrep": index["bottles"]["cmake"] | {"version": fr.version}
         }
-        load_repo_bottles(repo.catalog, orjson.dumps(index))
+        load_repo_bottles(repo.catalog, msgspec.json.encode(index))
         monkeypatch.setattr(
             pipeline, "current_platform", lambda: Platform("amd64", "macos", 15)
         )

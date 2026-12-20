@@ -276,9 +276,9 @@ def fixture_json(fixture_text) -> dict[str, dict]:
     Returns:
         The parsed JSON data.
     """
-    import orjson
+    import msgspec
 
-    return {k: orjson.loads(v) for k, v in fixture_text.items()}
+    return {k: msgspec.json.decode(v) for k, v in fixture_text.items()}
 
 
 @pytest.fixture

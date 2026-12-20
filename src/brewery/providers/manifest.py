@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 import httpx2
-import orjson
+import msgspec
 
 from brewery.core.errors import ManifestFetchError, ManifestParseError
 from brewery.core.host import current_platform
@@ -37,6 +38,17 @@ class BottleTabInfo:
     built_on: dict[str, object] | None = None
     path_exec_files: list[str] = field(default_factory=list)
     installed_size: int | None = None
+
+
+class _Tab(msgspec.Struct):
+    """The bottle tab fields the receipt needs; optional ones are absent on `all`."""
+
+    homebrew_version: str
+    source_modified_time: int
+    compiler: str
+    built_on: dict[str, Any] | None = None
+    changed_files: list[str] | None = None
+    runtime_dependencies: list[dict[str, Any]] | None = None
 
 
 def image_formula_name(name: str) -> str:
@@ -285,9 +297,9 @@ async def fetch_bottle_tab(
                 "Accept": _INDEX_ACCEPT,
             },
         )
-        index = orjson.loads(resp.content)
+        index = msgspec.json.decode(resp.content)
 
-    except (httpx2.HTTPError, orjson.JSONDecodeError) as exc:
+    except (httpx2.HTTPError, msgspec.DecodeError) as exc:
         raise ManifestFetchError(
             f"manifest fetch failed: {exc}", name=name, tag=tag
         ) from exc
@@ -322,9 +334,9 @@ async def fetch_bottle_tab(
         raise ManifestParseError(f"missing {_TAB_ANNOTATION}", name=name, tag=tag)
 
     try:
-        tab = orjson.loads(raw_tab)
+        tab = msgspec.json.decode(raw_tab)
 
-    except orjson.JSONDecodeError as exc:
+    except msgspec.DecodeError as exc:
         raise ManifestParseError(
             f"unparseable {_TAB_ANNOTATION}: {exc}", name=name, tag=tag
         ) from exc
@@ -364,33 +376,21 @@ def parse_tab(
     Raises:
         ManifestParseError: A required tab field is missing or malformed.
     """
-    if not isinstance(tab, dict):
-        raise ManifestParseError("tab is not an object", name=name, tag=tag)
-
-    # Required tab fields (present on both per-platform and `all` bottles)
     try:
-        homebrew_version = tab["homebrew_version"]
-        source_modified_time = int(tab["source_modified_time"])
-        compiler = tab["compiler"]
+        tab = msgspec.convert(tab, _Tab)
 
-    except (KeyError, TypeError, ValueError) as exc:
+    except msgspec.ValidationError as exc:
         raise ManifestParseError(
             f"incomplete {_TAB_ANNOTATION}: {exc}", name=name, tag=tag
         ) from exc
 
-    # Optional: absent on `all` (platform-independent) bottles
-    built_on = tab.get("built_on") or None  # Normalise {} -> None
-
-    changed_files = list(tab.get("changed_files") or [])
-    runtime_dependencies = list(tab.get("runtime_dependencies") or [])
-
     return BottleTabInfo(
-        homebrew_version=homebrew_version,
-        changed_files=changed_files,
-        source_modified_time=source_modified_time,
-        compiler=compiler,
-        runtime_dependencies=runtime_dependencies,
-        built_on=built_on,
+        homebrew_version=tab.homebrew_version,
+        changed_files=tab.changed_files or [],
+        source_modified_time=tab.source_modified_time,
+        compiler=tab.compiler,
+        runtime_dependencies=tab.runtime_dependencies or [],
+        built_on=tab.built_on or None,  # Normalise {} -> None
         path_exec_files=path_exec_files or [],
         installed_size=installed_size,
     )

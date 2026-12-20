@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
-import orjson
+import msgspec
 
 from brewery.core.errors import LinkError
 from brewery.core.locks import structure_lock
@@ -834,7 +834,7 @@ def _write_link_manifest(keg: Path, result: LinkResult) -> None:
 
     manifest = keg / _LINK_MANIFEST
     tmp = manifest.with_name(manifest.name + ".tmp")
-    tmp.write_bytes(orjson.dumps(payload))
+    tmp.write_bytes(msgspec.json.encode(payload))
     os.replace(tmp, manifest)
 
 
@@ -1110,7 +1110,7 @@ def _read_link_manifest(keg: Path) -> tuple[list[str], set[str]] | None:
         missing or unreadable - a brew-installed keg, which unlinks by scan instead.
     """
     try:
-        manifest = orjson.loads((keg / _LINK_MANIFEST).read_bytes())
+        manifest = msgspec.json.decode((keg / _LINK_MANIFEST).read_bytes())
 
         return manifest["linked"], set(manifest.get("created_dirs", []))
 

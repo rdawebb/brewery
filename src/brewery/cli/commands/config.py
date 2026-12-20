@@ -38,15 +38,15 @@ def _config_status(path: Path) -> tuple[str, bool]:
     Returns:
         A tuple containing the status message and a boolean indicating success.
     """
-    import orjson
+    import msgspec
 
     if not path.exists():
         return "not found — using defaults", True
 
     try:
-        raw = orjson.loads(path.read_bytes())
+        raw = msgspec.json.decode(path.read_bytes())
 
-    except (OSError, orjson.JSONDecodeError):
+    except (OSError, msgspec.DecodeError):
         return "invalid JSON — using defaults", False
 
     if not isinstance(raw, dict):

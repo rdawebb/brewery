@@ -7,7 +7,7 @@ import hashlib
 import shutil
 import sys
 
-import orjson
+import msgspec
 import pytest
 from _mocks import _NullSink, _RecordingProgress
 from _repo_helpers import _provider_calls, zip_app
@@ -365,7 +365,7 @@ class TestUpgrade:
         # Old keg retained as a stale version and stamped for cleanup
         old = brew.cellar / "wget" / "1.0"
         assert old.exists()
-        sidecar = orjson.loads((old / ".brewery_replaced.json").read_bytes())
+        sidecar = msgspec.json.decode((old / ".brewery_replaced.json").read_bytes())
         assert sidecar["replaced_by"] == "2.0"
 
         # The rescan resolves the active version to 2.0 (1.0 is now a stale version)
@@ -406,7 +406,7 @@ class TestUpgradeCasks:
                         version=version,
                         url="https://example.org/foo.zip",
                         sha256=sha,
-                        artifacts=orjson.dumps(artifacts),
+                        artifacts=msgspec.json.encode(artifacts),
                     )
                 ]
             )
@@ -422,7 +422,7 @@ class TestUpgradeCasks:
     def _version(env) -> str:
         """The version foo's receipt records."""
         receipt = env.caskroom / "foo" / ".metadata" / "INSTALL_RECEIPT.json"
-        data = orjson.loads(receipt.read_bytes())
+        data = msgspec.json.decode(receipt.read_bytes())
 
         return data["source"]["version"]
 
@@ -468,8 +468,8 @@ class TestUpgradeCasks:
                     "foo",
                     version="2.0",
                     url="https://example.org/foo.zip",
-                    depends_on=orjson.dumps({"macos": {">=": ["99"]}}),
-                    artifacts=orjson.dumps([{"app": ["Foo.app"]}]),
+                    depends_on=msgspec.json.encode({"macos": {">=": ["99"]}}),
+                    artifacts=msgspec.json.encode([{"app": ["Foo.app"]}]),
                 )
             ]
         )

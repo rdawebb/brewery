@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-import orjson
+import msgspec
 
 from brewery.core.host import ARM_MACHINES
 
@@ -175,7 +175,7 @@ def dumps_bytes(receipt: dict) -> bytes:
     Returns:
         UTF-8 JSON bytes matching brew's output format.
     """
-    return orjson.dumps(receipt, option=orjson.OPT_INDENT_2)
+    return msgspec.json.format(msgspec.json.encode(receipt), indent=2)
 
 
 def dumps(receipt: dict) -> str:
@@ -231,9 +231,9 @@ def read_receipt(keg_dir: Path) -> dict | None:
         The parsed receipt dict, or None if missing or unreadable.
     """
     try:
-        data = orjson.loads((keg_dir / RECEIPT_NAME).read_bytes())
+        data = msgspec.json.decode((keg_dir / RECEIPT_NAME).read_bytes())
 
-    except (OSError, orjson.JSONDecodeError):
+    except (OSError, msgspec.DecodeError):
         return None
 
     return data if isinstance(data, dict) else None

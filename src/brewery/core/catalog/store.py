@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
 
-import orjson
+import msgspec
 
 from brewery.core.config import ensure_cache_dir
 from brewery.core.logging import BreweryLogger, get_logger
@@ -229,9 +229,9 @@ def _json_or_none(value: str | None) -> Any | None:
         return None
 
     try:
-        return orjson.loads(value)
+        return msgspec.json.decode(value)
 
-    except orjson.JSONDecodeError:
+    except msgspec.DecodeError:
         log.warning(event="catalog_json_decode_failed", raw=value[:120])
         return None
 

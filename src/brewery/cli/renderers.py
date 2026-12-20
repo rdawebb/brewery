@@ -6,7 +6,7 @@ import shutil
 from collections.abc import Iterable
 from pathlib import Path
 
-import orjson
+import msgspec
 import readchar
 from rich import box
 from rich.columns import Columns
@@ -89,7 +89,7 @@ def _load_width_cache() -> None:
     try:
         path: Path = _widths_cache_path()
         if path.exists():
-            data: dict[int, tuple[int, ...]] = orjson.loads(path.read_bytes())
+            data: dict[int, tuple[int, ...]] = msgspec.json.decode(path.read_bytes())
             _width_cache.update({int(k): tuple(v) for k, v in data.items()})
 
     # An unreadable or malformed cache just means widths get recomputed
@@ -374,7 +374,7 @@ def _save_width_cache() -> None:
     """Save calculated column widths to file cache"""
     try:
         _widths_cache_path().write_bytes(
-            orjson.dumps({str(k): list(v) for k, v in _width_cache.items()})
+            msgspec.json.encode({str(k): list(v) for k, v in _width_cache.items()})
         )
 
     # The cache is an optimisation; failing to persist it is not an error

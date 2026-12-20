@@ -8,7 +8,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-import orjson
+import msgspec
 
 from brewery.core.keg_sizes import du_many
 from brewery.providers.receipt import read_receipt
@@ -132,7 +132,7 @@ def mark_replaced(keg: Path, *, by: str | None = None, at: int | None = None) ->
 
     sidecar = keg / REPLACED_SIDECAR
     tmp = sidecar.with_name(sidecar.name + ".tmp")
-    tmp.write_bytes(orjson.dumps(payload))
+    tmp.write_bytes(msgspec.json.encode(payload))
     os.replace(tmp, sidecar)
 
 
@@ -147,7 +147,7 @@ def read_replaced(keg: Path) -> dict | None:
         missing sidecar as not auto-eligible.
     """
     try:
-        return orjson.loads((keg / REPLACED_SIDECAR).read_bytes())
+        return msgspec.json.decode((keg / REPLACED_SIDECAR).read_bytes())
 
     except (OSError, ValueError):
         return None

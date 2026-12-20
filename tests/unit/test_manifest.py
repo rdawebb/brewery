@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import httpx2
-import orjson
+import msgspec
 import pytest
 
 import brewery.providers.manifest as m
@@ -68,7 +68,7 @@ def _index(entries: list[dict]) -> bytes:
         tab = e.get("tab")
         if tab is not None:
             ann["sh.brew.tab"] = (
-                tab if isinstance(tab, str) else orjson.dumps(tab).decode()
+                tab if isinstance(tab, str) else msgspec.json.encode(tab).decode()
             )
         ann.update(e.get("extra", {}))
         manifests.append(
@@ -77,7 +77,7 @@ def _index(entries: list[dict]) -> bytes:
                 "annotations": ann,
             }
         )
-    return orjson.dumps({"schemaVersion": 2, "manifests": manifests})
+    return msgspec.json.encode({"schemaVersion": 2, "manifests": manifests})
 
 
 def _handler(body: bytes, *, status: int = 200, requests: list | None = None):
@@ -300,7 +300,7 @@ async def test_unparseable_index_raises() -> None:
 
 async def test_no_manifests_array_raises() -> None:
     """Test no manifests array raises a manifest error."""
-    body = orjson.dumps({"schemaVersion": 2})  # No 'manifests'
+    body = msgspec.json.encode({"schemaVersion": 2})  # No 'manifests'
     with pytest.raises(ManifestError, match="no manifests array"):
         await _fetch(_handler(body))
 
@@ -341,7 +341,7 @@ def _index_multi(entries: list[dict]) -> bytes:
         ann = {"sh.brew.bottle.digest": e["digest"]}
         tab = e.get("tab")
         if tab is not None:
-            ann["sh.brew.tab"] = orjson.dumps(tab).decode()
+            ann["sh.brew.tab"] = msgspec.json.encode(tab).decode()
         entry: dict = {
             "mediaType": "application/vnd.oci.image.manifest.v1+json",
             "annotations": ann,
@@ -349,7 +349,7 @@ def _index_multi(entries: list[dict]) -> bytes:
         if "platform" in e:
             entry["platform"] = e["platform"]
         manifests.append(entry)
-    return orjson.dumps({"schemaVersion": 2, "manifests": manifests})
+    return msgspec.json.encode({"schemaVersion": 2, "manifests": manifests})
 
 
 async def test_linux_selection_disambiguates_by_arch(monkeypatch) -> None:

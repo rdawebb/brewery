@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-import orjson
+import msgspec
 
 from brewery.core.config import get_config_dir
 from brewery.core.errors import SettingsError, SysError
@@ -318,12 +318,12 @@ def load_settings() -> Settings:
         A Settings instance; never raises for a missing or malformed file.
     """
     try:
-        raw = orjson.loads(_config_path().read_bytes())
+        raw = msgspec.json.decode(_config_path().read_bytes())
 
     except FileNotFoundError:
         return Settings()
 
-    except (OSError, orjson.JSONDecodeError) as e:
+    except (OSError, msgspec.DecodeError) as e:
         log.warning(event="settings_unreadable", error=str(e))
         return Settings()
 
@@ -361,9 +361,9 @@ def _load_raw() -> dict:
         raise SysError(f"cannot read config file {path} ({e})", context={"path": path})
 
     try:
-        raw = orjson.loads(data)
+        raw = msgspec.json.decode(data)
 
-    except orjson.JSONDecodeError as e:
+    except msgspec.DecodeError as e:
         raise SettingsError(
             f"config file is not valid JSON ({e}); fix or delete it", path=path
         )
@@ -385,7 +385,7 @@ def _write_raw(raw: dict) -> None:
     path = _config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(orjson.dumps(raw, option=orjson.OPT_INDENT_2))
+    tmp.write_bytes(msgspec.json.format(msgspec.json.encode(raw), indent=2))
     os.replace(tmp, path)
 
 

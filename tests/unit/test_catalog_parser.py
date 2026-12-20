@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import orjson
+import msgspec
 import pytest
 
 from brewery.core.catalog import Catalog
@@ -534,8 +534,8 @@ class TestParseCask:
     def test_artifacts_and_depends_on_are_json_text(self) -> None:
         """Test that nested artifacts/depends_on are encoded as JSON text."""
         row = _parse_cask(self._obj())
-        assert orjson.loads(row["artifacts"]) == [{"app": "Firefox.app"}]
-        assert orjson.loads(row["depends_on"]) == {"macos": ">= 11"}
+        assert msgspec.json.decode(row["artifacts"]) == [{"app": "Firefox.app"}]
+        assert msgspec.json.decode(row["depends_on"]) == {"macos": ">= 11"}
 
     def test_absent_nested_fields_become_none(self) -> None:
         """Test that absent artifacts/depends_on encode to None."""
@@ -560,9 +560,9 @@ class TestParseCask:
             tag="sonoma",
         )
 
-        assert orjson.loads(row["container"]) == {"nested": "Foo.dmg"}
-        assert orjson.loads(row["url_specs"]) == {"user_agent": ":fake"}
-        assert orjson.loads(row["language_variations"]) == language_variations
+        assert msgspec.json.decode(row["container"]) == {"nested": "Foo.dmg"}
+        assert msgspec.json.decode(row["url_specs"]) == {"user_agent": ":fake"}
+        assert msgspec.json.decode(row["language_variations"]) == language_variations
         assert _parse_cask(self._obj())["container"] is None
 
     @pytest.mark.parametrize(
@@ -594,11 +594,11 @@ class TestJsonText:
 
     def test_encodes_dict(self) -> None:
         """Test that a non-empty dict is encoded to JSON text."""
-        assert orjson.loads(str(_json_text({"a": 1}))) == {"a": 1}
+        assert msgspec.json.decode(str(_json_text({"a": 1}))) == {"a": 1}
 
     def test_encodes_list(self) -> None:
         """Test that a non-empty list is encoded to JSON text."""
-        assert orjson.loads(str(_json_text([1, 2]))) == [1, 2]
+        assert msgspec.json.decode(str(_json_text([1, 2]))) == [1, 2]
 
 
 class TestLoadRepoBottles:
@@ -615,7 +615,7 @@ class TestLoadRepoBottles:
             assert row["version"] == "4.1.1"
             assert row["image"] == "openssl/4"
             assert row["cellar"] == "/usr/local/Cellar"
-            assert orjson.loads(row["tab"])["arch"] == "x86_64"
+            assert msgspec.json.decode(row["tab"])["arch"] == "x86_64"
             assert cat.get_meta("bottles_root_url") == (
                 "https://ghcr.io/v2/rdawebb/brewery-bottles"
             )
@@ -627,9 +627,9 @@ class TestLoadRepoBottles:
         """Test that a full-index load replaces, not merges, the previous rows."""
         index = fixture_json["index"]
         with Catalog(db_path=tmp_path / "c.db") as cat:
-            load_repo_bottles(cat, orjson.dumps(index))
+            load_repo_bottles(cat, msgspec.json.encode(index))
             del index["bottles"]["cmake"]
-            load_repo_bottles(cat, orjson.dumps(index))
+            load_repo_bottles(cat, msgspec.json.encode(index))
 
             names = [r[0] for r in cat._conn.execute("SELECT name FROM repo_bottle")]
             assert names == ["openssl@4"]

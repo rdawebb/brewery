@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any, Literal
 
-import orjson
+import msgspec
 
 from brewery.core.catalog.store import Catalog
 from brewery.core.errors import CatalogFetchError
@@ -31,7 +31,29 @@ _CODENAME_MAJORS: dict[str, int] = {v: k for k, v in _MACOS_CODENAMES.items()}
 
 _ANY_TAG = "all"  # The :any / :any_skip_relocation bottle, arch-independent
 
-_REPO_INDEX_SCHEMA = 1
+_NonEmpty = Annotated[str, msgspec.Meta(min_length=1)]
+
+
+class _RepoIndex(msgspec.Struct):
+    """The bottle repo's `index.json`; bottles stay loose so a bad entry is skipped."""
+
+    schema: Literal[1]
+    root_url: str
+    tag: str
+    bottles: Annotated[dict[str, Any], msgspec.Meta(min_length=1)]
+
+
+class _RepoBottle(msgspec.Struct):
+    """One bottle repo index entry: the fields a pour needs."""
+
+    version: _NonEmpty
+    sha256: _NonEmpty
+    image: _NonEmpty
+    tab: dict[str, Any]  # Kept as is for the catalog; parse_tab() checks types
+    revision: int = 0
+    rebuild: int = 0
+    cellar: str | None = None
+    source_url: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,9 +177,9 @@ def _decode_feed(name: str, body: bytes) -> list[Any]:
         CatalogFetchError: The body is not valid JSON, is not a list, or is empty.
     """
     try:
-        entries: Any = orjson.loads(body)
+        entries: Any = msgspec.json.decode(body)
 
-    except orjson.JSONDecodeError as e:
+    except msgspec.DecodeError as e:
         raise CatalogFetchError(
             message=f"Catalog feed '{name}' is not valid JSON",
             context={"feed": name, "bytes": len(body), "error": str(e)},
@@ -250,32 +272,22 @@ def load_repo_bottles(catalog: Catalog, body: bytes) -> int:
         CatalogFetchError: The body is not JSON, has an unknown schema, or is empty.
     """
     try:
-        index: Any = orjson.loads(body)
+        index = msgspec.json.decode(body, type=_RepoIndex)
 
-    except orjson.JSONDecodeError as e:
+    except msgspec.ValidationError as e:
+        raise CatalogFetchError(
+            message="Bottle repo index is empty or malformed; refusing to load",
+            context={"feed": "bottles", "error": str(e)},
+        ) from e
+
+    except msgspec.DecodeError as e:
         raise CatalogFetchError(
             message="Bottle repo index is not valid JSON",
             context={"feed": "bottles", "bytes": len(body), "error": str(e)},
         ) from e
 
-    if (
-        not isinstance(index, dict)
-        or index.get("schema") != _REPO_INDEX_SCHEMA
-        or not isinstance(index.get("root_url"), str)
-        or not isinstance(index.get("tag"), str)
-        or not isinstance(bottles := index.get("bottles"), dict)
-        or not bottles
-    ):
-        raise CatalogFetchError(
-            message="Bottle repo index is empty or malformed; refusing to load",
-            context={
-                "feed": "bottles",
-                "schema": index.get("schema") if isinstance(index, dict) else None,
-            },
-        )
-
     rows: list[dict[str, Any]] = []
-    for name, obj in bottles.items():
+    for name, obj in index.bottles.items():
         row = _parse_repo_bottle(name=name, obj=obj)
         if row is None:
             log.warning(event="repo_bottle_malformed", name=name)
@@ -284,7 +296,7 @@ def load_repo_bottles(catalog: Catalog, body: bytes) -> int:
         rows.append(row)
 
     catalog.write_repo_bottles(
-        bottles=rows, root_url=index["root_url"].rstrip("/"), tag=index["tag"]
+        bottles=rows, root_url=index.root_url.rstrip("/"), tag=index.tag
     )
 
     return len(rows)
@@ -300,29 +312,30 @@ def _parse_repo_bottle(name: str, obj: Any) -> dict[str, Any] | None:
     Returns:
         The row, or None if a field the pour needs (tab included) is missing.
     """
-    if (
-        not isinstance(obj, dict)
-        or not all(
-            isinstance(obj.get(k), str) and obj[k]
-            for k in ("version", "sha256", "image")
-        )
-        or not all(type(obj.get(k, 0)) is int for k in ("revision", "rebuild"))
-        # The tab fields parse_tab requires; it still checks their types
-        or not isinstance(tab := obj.get("tab"), dict)
-        or not tab.keys() >= {"homebrew_version", "source_modified_time", "compiler"}
-    ):
+    try:
+        bottle = msgspec.convert(obj, _RepoBottle)
+
+    except msgspec.ValidationError:
+        return None
+
+    # The tab fields parse_tab requires; it checks their types at pour time
+    if not bottle.tab.keys() >= {
+        "homebrew_version",
+        "source_modified_time",
+        "compiler",
+    }:
         return None
 
     return {
         "name": name,
-        "version": obj["version"],
-        "revision": obj.get("revision", 0),
-        "rebuild": obj.get("rebuild", 0),
-        "sha256": obj["sha256"],
-        "cellar": obj.get("cellar"),
-        "image": obj["image"],
-        "source_url": obj.get("source_url"),
-        "tab": _json_text(obj.get("tab")),
+        "version": bottle.version,
+        "revision": bottle.revision,
+        "rebuild": bottle.rebuild,
+        "sha256": bottle.sha256,
+        "cellar": bottle.cellar,
+        "image": bottle.image,
+        "source_url": bottle.source_url,
+        "tab": _json_text(bottle.tab),
     }
 
 
@@ -507,4 +520,4 @@ def _json_text(value: Any) -> str | None:
     if not value:
         return None
 
-    return orjson.dumps(value).decode()
+    return msgspec.json.encode(value).decode()

@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import orjson
+import msgspec
 
 from brewery.core.config import BreweryENV
 
@@ -47,7 +47,7 @@ def write_keg(
         (cellar / name / sv).mkdir(parents=True)
 
     if receipt is not None:
-        (keg / "INSTALL_RECEIPT.json").write_bytes(orjson.dumps(receipt))
+        (keg / "INSTALL_RECEIPT.json").write_bytes(msgspec.json.encode(receipt))
 
     if executables:
         (keg / "bin").mkdir()

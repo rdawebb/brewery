@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import fields
 from pathlib import Path
 
-import orjson
+import msgspec
 import pytest
 
 from brewery.core.errors import SettingsError
@@ -47,7 +47,7 @@ def _write_config(config_home: Path, raw: dict) -> None:
         config_home: The temporary config directory.
         raw: The config contents to serialise.
     """
-    (config_home / CONFIG_NAME).write_bytes(orjson.dumps(raw))
+    (config_home / CONFIG_NAME).write_bytes(msgspec.json.encode(raw))
 
 
 class TestCoerce:

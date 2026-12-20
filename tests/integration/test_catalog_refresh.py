@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Self
 
 import httpx2
-import orjson
+import msgspec
 import pytest
 from _mocks import both_feeds, not_modified, ok
 
@@ -54,7 +54,7 @@ def _formula_body(fixture_text) -> bytes:
     Returns:
         The raw top-level list of formulae.
     """
-    return orjson.dumps(orjson.loads(fixture_text["formula"])["formulae"])
+    return msgspec.json.encode(msgspec.json.decode(fixture_text["formula"])["formulae"])
 
 
 def _cask_body(fixture_text) -> bytes:
@@ -66,7 +66,7 @@ def _cask_body(fixture_text) -> bytes:
     Returns:
         The raw top-level list of casks.
     """
-    return orjson.dumps(orjson.loads(fixture_text["cask"])["casks"])
+    return msgspec.json.encode(msgspec.json.decode(fixture_text["cask"])["casks"])
 
 
 class TestRefreshLoads:
@@ -534,7 +534,7 @@ class TestMain:
     def test_unexpected_failure_is_logged_not_raised(self, monkeypatch) -> None:
         """Tests that a non-fetch error cannot crash the daemon into launchd throttling.
 
-        A sqlite lock or orjson parse error previously escaped main() as a
+        A sqlite lock or JSON parse error previously escaped main() as a
         traceback and a non-zero exit.
         """
 
