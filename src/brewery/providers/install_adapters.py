@@ -300,6 +300,22 @@ class BrewAdapter:
         except BrewCommandError:
             return False
 
+    async def fetch_source(self, name: str) -> bool:
+        """Download a formula's sources via `brew fetch --build-from-source`.
+
+        Args:
+            name: The canonical formula name to fetch.
+
+        Returns:
+            True on success, False on a brew failure.
+        """
+        try:
+            await self._run_brew(["fetch", "--build-from-source", name])
+            return True
+
+        except BrewCommandError:
+            return False
+
     async def build(self, name: str, *, upgrade: bool) -> bool:
         """Build a formula from source; brew writes the receipt itself.
 

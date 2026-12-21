@@ -250,7 +250,12 @@ class MockBrew:
     """Mock brew class for testing."""
 
     def __init__(
-        self, install_ok=True, link_ok=True, build_ok=True, build_gate=None
+        self,
+        install_ok=True,
+        link_ok=True,
+        build_ok=True,
+        build_gate=None,
+        fetch_ok=True,
     ) -> None:
         """Initialises the mock brew.
 
@@ -259,7 +264,9 @@ class MockBrew:
             link_ok: Whether the link should succeed.
             build_ok: Whether a source build should succeed.
             build_gate: An asyncio.Event a build waits on before finishing.
+            fetch_ok: Whether a source fetch should succeed.
         """
+        self.fetch_ok = fetch_ok
         self.install_ok = install_ok
         self.link_ok = link_ok
         self.build_ok = build_ok
@@ -313,6 +320,18 @@ class MockBrew:
         """
         self.calls.append(("postinstall", name))
         return True
+
+    async def fetch_source(self, name) -> bool:
+        """Fetches a formula's sources.
+
+        Args:
+            name: The name of the formula.
+
+        Returns:
+            True if the fetch succeeded, False otherwise.
+        """
+        self.calls.append(("fetch", name))
+        return self.fetch_ok
 
     async def build(self, name, *, upgrade) -> bool:
         """Builds a formula from source, after `build_gate` if one is set.
@@ -648,7 +667,7 @@ class TestBuildFromSource:
         report = await o.install(["x"])
 
         assert report.outcomes["x"] is Outcome[want]
-        assert brew.calls == [("build", "x", False)]
+        assert brew.calls == [("fetch", "x"), ("build", "x", False)]
         assert ("update", "x", "build") in progress.events
         assert "~/Library/Logs/Homebrew/x/" in report.notes["x"][0]
 
@@ -664,7 +683,7 @@ class TestBuildFromSource:
         report = await o.upgrade(["wget"], {"wget": Path("/hb/Cellar/wget/1.0")})
 
         assert report.outcomes["wget"] is Outcome.BREW_BUILD
-        assert brew.calls == [("build", "wget", True)]
+        assert brew.calls == [("fetch", "wget"), ("build", "wget", True)]
 
     @pytest.mark.parametrize(
         ("dl", "native"),
@@ -690,7 +709,7 @@ class TestBuildFromSource:
 
         if build:
             assert report.outcomes["x"] is Outcome.BREW_BUILD
-            assert brew.calls == [("build", "x", False)]
+            assert brew.calls == [("fetch", "x"), ("build", "x", False)]
 
         else:
             assert report.outcomes["x"] is Outcome.FAILED
@@ -817,7 +836,7 @@ class TestBuildDeps:
         report = await o.install(["x", "y"])
 
         assert sorted(order) == ["cmake", "zlib"]
-        assert sorted(c[1] for c in brew.calls) == ["x", "y"]
+        assert sorted(c[1] for c in brew.calls if c[0] == "build") == ["x", "y"]
         assert report.outcomes["y"] is Outcome.BREW_BUILD
 
     async def test_an_unbottled_build_dep_builds_first(self) -> None:
@@ -833,7 +852,12 @@ class TestBuildDeps:
         )
         report = await o.install(["x"])
 
-        assert brew.calls == [("build", "cmake", False), ("build", "x", False)]
+        assert brew.calls == [
+            ("fetch", "cmake"),
+            ("build", "cmake", False),
+            ("fetch", "x"),
+            ("build", "x", False),
+        ]
         assert report.outcomes["x"] is Outcome.BREW_BUILD
 
     async def test_a_failed_build_dep_skips_the_build(self) -> None:
@@ -849,7 +873,7 @@ class TestBuildDeps:
         )
         report = await o.install(["x"])
 
-        assert brew.calls == [("build", "cmake", False)]
+        assert brew.calls == [("fetch", "cmake"), ("build", "cmake", False)]
         assert report.outcomes["x"] is Outcome.SKIPPED_DEP_FAILED
         assert report.errors["x"] == "dependency failed: cmake"
 
@@ -890,6 +914,63 @@ class TestBuildDeps:
         report = await o.install(["x"])
 
         assert report.outcomes == {"x": Outcome.BREW_BUILD, "cmake": Outcome.NATIVE}
+
+
+class TestSourceFetch:
+    """Tests for fetching a build's sources before it takes the build slot."""
+
+    @pytest.mark.parametrize("ok", [True, False])
+    async def test_sources_are_fetched_before_the_build(self, ok) -> None:
+        """Test that the fetch comes first, on the download stage, and a failed one still builds."""
+        cat = MockCatalogPort({"x": MockFormula("x", has_bottle=False)}, {"x": []})
+        brew = MockBrew(fetch_ok=ok)
+        progress = _RecordingProgress()
+        o = _make(
+            cat, MockDownloader(), MockTab(), brew, {}, cfg=BUILD_CFG, progress=progress
+        )
+        report = await o.install(["x"])
+
+        assert brew.calls == [("fetch", "x"), ("build", "x", False)]
+        assert progress.events.index(
+            ("update", "x", "download")
+        ) < progress.events.index(("update", "x", "build"))
+        assert report.outcomes["x"] is Outcome.BREW_BUILD
+
+    async def test_a_fetch_overlaps_the_build_holding_the_slot(self) -> None:
+        """Test that y's sources are fetched while x's build holds the slot.
+
+        x's build, in the slot, finishes only once y's fetch has started, so the
+        run completing at all shows the overlap.
+        """
+        cat = MockCatalogPort(
+            {n: MockFormula(n, has_bottle=False) for n in ("x", "y")},
+            {"x": [], "y": []},
+        )
+        fetching = asyncio.Event()
+
+        class Brew(MockBrew):
+            """Releases the build once a second fetch has started."""
+
+            async def fetch_source(self, name) -> bool:
+                """Record the fetch, and open the gate on the second.
+
+                Args:
+                    name: The name of the formula.
+
+                Returns:
+                    True.
+                """
+                if sum(c[0] == "fetch" for c in self.calls) == 1:
+                    fetching.set()
+
+                return await super().fetch_source(name)
+
+        brew = Brew(build_gate=fetching)
+        o = _make(cat, MockDownloader(), MockTab(), brew, {}, cfg=BUILD_CFG)
+        report = await asyncio.wait_for(o.install(["x", "y"]), timeout=5)
+
+        assert [c[0] for c in brew.calls] == ["fetch", "build", "fetch", "build"]
+        assert set(report.outcomes.values()) == {Outcome.BREW_BUILD}
 
 
 class TestKegOnlyPostInstall:

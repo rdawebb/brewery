@@ -336,6 +336,16 @@ async def test_build_runs_brew_from_source(upgrade, verb) -> None:
     assert await adapter.build("wget", upgrade=upgrade) is False
 
 
+async def test_fetch_source_runs_brew_fetch() -> None:
+    """Test that fetch_source asks brew for the sources, and False when brew fails."""
+    run = MockRunBrew()
+    assert await BrewAdapter(MockBackend(), run).fetch_source("wget") is True
+    assert run.calls == [["fetch", "--build-from-source", "wget"]]
+
+    adapter = BrewAdapter(MockBackend(), MockRunBrew(fail_on={"fetch"}))
+    assert await adapter.fetch_source("wget") is False
+
+
 async def test_pinned_warning_from_backend_propagates() -> None:
     """Test that PinnedPackageWarning is not swallowed and propagates to the caller."""
     backend = MockBackend(exc=PinnedPackageWarning(package="wget"))

@@ -221,11 +221,11 @@ class TestUpdate:
 
         assert _fields(reporter, "wget")["glyph"] == _GLYPH_DOWNLOADED
 
-    def test_an_unknown_byte_count_renders_a_placeholder(self, reporter) -> None:
-        """Test that a download reporting no byte count still renders a status."""
+    def test_an_unknown_byte_count_renders_fetching(self, reporter) -> None:
+        """Test that a download reporting no byte count, as brew's fetch, reads as fetching."""
         reporter.update("wget", "download", done=None, total=None)
 
-        assert _fields(reporter, "wget")["status"] == "?"
+        assert _fields(reporter, "wget")["status"] == "fetching"
 
     def test_the_install_stage_takes_over_the_row(self, reporter) -> None:
         """Test that a package moving to install swaps glyph, status, and activity."""

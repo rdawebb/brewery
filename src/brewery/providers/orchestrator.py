@@ -282,6 +282,17 @@ class BrewPort(Protocol):
         """
         ...
 
+    async def fetch_source(self, name: str) -> bool:
+        """Download a formula's sources, ready for a build.
+
+        Args:
+            name: The name of the formula to fetch.
+
+        Returns:
+            True if the fetch was successful, False otherwise.
+        """
+        ...
+
     async def build(self, name: str, *, upgrade: bool) -> bool:
         """Build a formula from source.
 
@@ -1085,6 +1096,12 @@ class Orchestrator:
             name,
             f"{reason} -> building from source (log: ~/Library/Logs/Homebrew/{name}/)",
         )
+
+        # Overlaps build slot; best effort, since the build fetches anything still missing
+        self.progress.update(name, "download")
+        if not await self.brew.fetch_source(name):
+            log.warning(event="source_fetch_failed", formula=name)
+
         async with self._build_sem:
             self.progress.update(name, "build")
             ok = await self.brew.build(name, upgrade=upgrade)
