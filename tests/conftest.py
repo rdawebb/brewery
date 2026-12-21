@@ -329,6 +329,7 @@ def catalog(fixture_json) -> Generator[Catalog, None, None]:
             "keg_only": int(f.get("keg_only", False)),
             "has_service": int(bool(f.get("service"))),
             "post_install": int(bool(f.get("post_install_caveat"))),
+            "post_install_steps": None,
             "bottle_url": None,
             "bottle_sha256": None,
             "bottle_cellar": None,

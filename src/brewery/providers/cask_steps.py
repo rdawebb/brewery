@@ -1,4 +1,4 @@
-"""Run a cask's `*_steps` stanzas.
+"""Run a cask's `*_steps` stanzas, and a formula's `post_install_steps`.
 
 In-process, without `sandbox-exec`: the file steps are this module's own code, acting
 only on the paths they name, and `run` steps are trusted as an `installer script` is.
@@ -21,10 +21,11 @@ import re
 import shutil
 import ssl
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -97,7 +98,19 @@ _KEYS: Mapping[str, frozenset[str]] = {
         }
     ),
     # No sandbox, so `network_access` has nothing to allow
-    "run": frozenset({"command", "args", "env", "sudo", "network_access"}),
+    "run": frozenset(
+        {
+            "command",
+            "args",
+            "env",
+            "sudo",
+            "network_access",
+            "chdir",
+            "stdin_path",
+            "stdout_path",
+        }
+    ),
+    "warn": frozenset({"message"}),
     "delete_keychain_certificate": frozenset({"name", "matching_certificate"}),
 }
 
@@ -136,6 +149,12 @@ _TOKENS = frozenset(
     }
 )
 
+# The `on` guard values brew defines; any other goes to brew
+_ON = frozenset({"macos", "linux"})
+
+# The bases every context resolves without a root
+_ROOTLESS = frozenset({"absolute", "relative", "search_path"})
+
 _TOKEN = re.compile(r"\{\{([A-Za-z_][\w.]*)\}\}")
 _GLOB = re.compile(r"[?*\[{]")
 
@@ -156,11 +175,13 @@ class Context:
         roots: The dirs a path spec's `base` names.
         values: The `{{…}}` template values.
         prefix: The Homebrew prefix, whose `bin` and `sbin` lead a `run` step's PATH.
+        notes: What `warn` steps said, for the caller to show.
     """
 
     roots: Mapping[str, Path]
     values: Mapping[str, str]
     prefix: Path
+    notes: list[str] = field(default_factory=list)
 
 
 def context(
@@ -195,22 +216,81 @@ def context(
         **dirs,
     }
 
-    parts = version_parts(version)
-
     values = {
-        "HOMEBREW_PREFIX": str(prefix),
-        "HOMEBREW_CELLAR": str(cellar),
+        **_common_values(version, prefix, cellar),
         "token": token,
-        "user": os.environ.get("USER") or getpass.getuser(),
-        "version": version,
-        "version.major": parts[0] if parts else "",
-        "version.major_minor": ".".join(parts[:2]),
         **{
             k: str(roots[k]) for k in ("staged_path", "appdir", "caskroom_path", "temp")
         },
     }
 
     return Context(roots, values, prefix)
+
+
+def formula_context(
+    name: str, version: str, keg: Path, prefix: Path, cellar: Path
+) -> Context:
+    """Build the context a formula's `post_install_steps` run in.
+
+    Args:
+        name: The formula's name.
+        version: Its version, without the revision.
+        keg: Its versioned keg in the Cellar, which brew's `prefix` is here.
+        prefix: The Homebrew prefix.
+        cellar: The Homebrew Cellar.
+
+    Returns:
+        The context.
+    """
+    share = keg / "share"
+    roots = {
+        "prefix": keg,
+        "opt_prefix": prefix / "opt" / name,
+        "bin": keg / "bin",
+        "sbin": keg / "sbin",
+        "lib": keg / "lib",
+        "libexec": keg / "libexec",
+        "share": share,
+        "pkgshare": share / name,
+        "etc": prefix / "etc",
+        "pkgetc": prefix / "etc" / name,
+        "var": prefix / "var",
+        "bash_completion": keg / "etc" / "bash_completion.d",
+        "zsh_completion": share / "zsh" / "site-functions",
+        "fish_completion": share / "fish" / "vendor_completions.d",
+        "pwsh_completion": share / "pwsh" / "completions",
+    }
+    values = {
+        **_common_values(version, prefix, cellar),
+        "formula_name": name,
+        **{k: str(v) for k, v in roots.items()},  # brew's path tokens
+    }
+    roots |= {"frameworks": keg / "Frameworks", "homebrew_prefix": prefix}
+
+    return Context(roots, values, prefix)
+
+
+def _common_values(version: str, prefix: Path, cellar: Path) -> dict[str, str]:
+    """The `{{…}}` values casks and formulae share.
+
+    Args:
+        version: The version.
+        prefix: The Homebrew prefix.
+        cellar: The Homebrew Cellar.
+
+    Returns:
+        The values.
+    """
+    parts = version_parts(version)
+
+    return {
+        "HOMEBREW_PREFIX": str(prefix),
+        "HOMEBREW_CELLAR": str(cellar),
+        "user": os.environ.get("USER") or getpass.getuser(),
+        "version": version,
+        "version.major": parts[0] if parts else "",
+        "version.major_minor": ".".join(parts[:2]),
+    }
 
 
 @contextlib.contextmanager
@@ -300,6 +380,31 @@ def unsupported(artifacts: Iterable[Any]) -> str:
     return ""
 
 
+def formula_unsupported(steps: Any, ctx: Context) -> str:
+    """The first of a formula's `post_install_steps` this interpreter can't run.
+
+    Args:
+        steps: The steps the catalog holds.
+        ctx: The formula's context, whose roots and values are the known bases
+            and tokens.
+
+    Returns:
+        The reason, or an empty string.
+    """
+    if not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps):
+        return "unrecognised `post_install_steps`"
+
+    bases = ctx.roots.keys() | _ROOTLESS
+    for step in steps:
+        if needs_sudo(step) or step.get("sudo"):
+            return f"`{step.get('type')}` step's `sudo`"
+
+        if reason := _step_reason(step, bases, ctx.values.keys()):
+            return reason
+
+    return ""
+
+
 def run_stage(
     artifacts: Iterable[Mapping[str, Any]],
     key: str,
@@ -381,11 +486,17 @@ def run_steps(
                 raise CellarError(f"`{kind}` step failed: {exc}") from exc
 
 
-def _step_reason(step: Mapping[str, Any]) -> str:
+def _step_reason(
+    step: Mapping[str, Any],
+    bases: Iterable[str] = _BASES,
+    tokens: Iterable[str] = _TOKENS,
+) -> str:
     """Why one step goes to brew.
 
     Args:
         step: The step.
+        bases: The path spec bases its context resolves.
+        tokens: The `{{…}}` tokens its context fills in.
 
     Returns:
         The reason, or an empty string.
@@ -409,17 +520,20 @@ def _step_reason(step: Mapping[str, Any]) -> str:
         ):
             return "guard"
 
+        if guard["condition"] == "on" and guard.get("value") not in _ON:
+            return f"`on` guard `{guard.get('value')}`"
+
     for spec in _walk(step):  # A path spec is a dict with a `path`
         if (
             isinstance(spec, dict)
             and isinstance(spec.get("path"), str)
-            and spec.get("base", "absolute") not in _BASES
+            and spec.get("base", "absolute") not in bases
         ):
             return f"base `{spec['base']}`"
 
     for value in _walk(step):
         for token in _TOKEN.findall(value) if isinstance(value, str) else ():
-            if token not in _TOKENS:
+            if token not in tokens:
                 return f"template `{{{{{token}}}}}`"
 
     return ""
@@ -532,7 +646,8 @@ def _guard(
     key = frozenset(guard.items())
     if key not in seen:
         if guard["condition"] == "on":
-            seen[key] = guard.get("value") == "macos"  # Native casks are macOS-only
+            host = "macos" if sys.platform == "darwin" else "linux"
+            seen[key] = guard.get("value") == host
 
         else:
             exists = any(p.exists() for p in _matches(guard, ctx))
@@ -983,6 +1098,8 @@ def _terminate_process(step: Mapping[str, Any], ctx: Context) -> None:
 def _run(step: Mapping[str, Any], ctx: Context) -> None:
     """Run a `run` step through `run_script`'s environment and error handling.
 
+    `stdin_path` is passed; runs in `chdir`; output goes to `stdout_path`.
+
     Args:
         step: The step.
         ctx: The context.
@@ -994,7 +1111,7 @@ def _run(step: Mapping[str, Any], ctx: Context) -> None:
         if spec.get("base", "relative") == "relative"
         else str(_path(spec, ctx))
     )
-    run_script(
+    out = run_script(
         {
             "executable": command,
             "args": [_expand(a, ctx) for a in step.get("args") or []],
@@ -1003,7 +1120,26 @@ def _run(step: Mapping[str, Any], ctx: Context) -> None:
         Path("/"),  # Not a dir to look in: an absolute path, or a name on PATH
         ctx.prefix,
         extra_env={k: _expand(str(v), ctx) for k, v in (step.get("env") or {}).items()},
+        cwd=_path(step["chdir"], ctx) if "chdir" in step else None,
+        stdin=_path(step["stdin_path"], ctx).read_bytes()
+        if "stdin_path" in step
+        else None,
     )
+
+    if "stdout_path" in step:
+        dest = _path(step["stdout_path"], ctx)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(out)
+
+
+def _warn(step: Mapping[str, Any], ctx: Context) -> None:
+    """Run a `warn` step, keeping its message for the caller.
+
+    Args:
+        step: The step.
+        ctx: The context.
+    """
+    ctx.notes.append(_expand(step["message"], ctx))
 
 
 def _delete_keychain_certificate(step: Mapping[str, Any], ctx: Context) -> None:
@@ -1059,5 +1195,6 @@ _RUNNERS: Mapping[str, Callable[[Mapping[str, Any], Context], None]] = {
     "set_ownership": _set_ownership,
     "terminate_process": _terminate_process,
     "run": _run,
+    "warn": _warn,
     "delete_keychain_certificate": _delete_keychain_certificate,
 }

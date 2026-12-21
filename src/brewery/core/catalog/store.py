@@ -14,7 +14,7 @@ from brewery.core.logging import BreweryLogger, get_logger
 
 log: BreweryLogger = get_logger(name=__name__)
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _DB_FILENAME = "catalog.db"
 
@@ -29,7 +29,8 @@ CREATE TABLE formula (
     version_scheme INTEGER NOT NULL DEFAULT 0,
     keg_only       INTEGER NOT NULL DEFAULT 0,
     has_service    INTEGER NOT NULL DEFAULT 0,  -- formula ships a `service` block
-    post_install   INTEGER NOT NULL DEFAULT 0,  -- gates the `brew postinstall` hook
+    post_install   INTEGER NOT NULL DEFAULT 0,  -- gates the post-install hook
+    post_install_steps TEXT,                    -- JSON; run natively when known
     bottle_url     TEXT,                        -- resolved for the current platform tag
     bottle_sha256  TEXT,
     bottle_cellar  TEXT,                        -- :any_skip_relocation | :any | <path>
@@ -101,6 +102,7 @@ _FORMULA_COLUMNS: tuple[str, ...] = (
     "keg_only",
     "has_service",
     "post_install",
+    "post_install_steps",
     "bottle_url",
     "bottle_sha256",
     "bottle_cellar",
@@ -176,6 +178,7 @@ class FormulaRow:
     bottle_rebuild: int
     deprecated: bool
     disabled: bool
+    post_install_steps: Any | None = None  # parsed JSON (list) or None
     repo_bottle: bool = False  # The bottle repo's bottle stands in for core's
 
 
@@ -256,6 +259,7 @@ def _formula_from_row(row: sqlite3.Row) -> FormulaRow:
         keg_only=bool(row["keg_only"]),
         has_service=bool(row["has_service"]),
         post_install=bool(row["post_install"]),
+        post_install_steps=_json_or_none(row["post_install_steps"]),
         bottle_url=row["bottle_url"],
         bottle_sha256=row["bottle_sha256"],
         bottle_cellar=row["bottle_cellar"],

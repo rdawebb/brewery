@@ -74,6 +74,7 @@ class MockFormula:
         self.version_scheme = 0
         self.keg_only = keg_only
         self.post_install = post_install
+        self.post_install_steps: list | None = None
         self.bottle_url = f"https://ghcr.io/{name}" if has_bottle else ""
         self.bottle_sha256 = f"sha_{name}" if has_bottle else ""
         self.bottle_cellar: str | None = ":any"
@@ -1129,6 +1130,52 @@ class TestKegOnlyPostInstall:
         o = _make(cat, MockDownloader(), MockTab(), brew, native={})
         await o.install(["p"])
         assert ("postinstall", "p") in brew.calls
+
+    @pytest.mark.parametrize(
+        ("step", "note", "to_brew"),
+        [
+            (
+                {"type": "warn", "message": "{{formula_name}} said hi"},
+                "p said hi",
+                False,
+            ),
+            (
+                {
+                    "type": "inreplace",
+                    "path": {"path": "{{prefix}}/missing"},
+                    "before": "a",
+                    "after": "b",
+                },
+                "post_install: `inreplace` step failed",
+                False,
+            ),
+            ({"type": "compile_gsettings_schemas"}, None, True),
+        ],
+        ids=["native", "failed_step", "unknown_type"],
+    )
+    async def test_post_install_steps_run_natively_when_known(
+        self, step, note, to_brew
+    ) -> None:
+        """Tests that known steps run without brew, a failure only noted.
+
+        An unknown step type sends the whole hook to `brew postinstall`.
+        """
+        fr = MockFormula("p", post_install=True)
+        fr.post_install_steps = [step]
+        brew = MockBrew()
+        o = _make(
+            MockCatalogPort({"p": fr}, {"p": []}),
+            MockDownloader(),
+            MockTab(),
+            brew,
+            native={},
+        )
+        report = await o.install(["p"])
+
+        assert report.outcomes["p"] is Outcome.NATIVE
+        assert (("postinstall", "p") in brew.calls) is to_brew
+        if note is not None:
+            assert report.notes["p"][0].startswith(note)
 
 
 class TestRuntimeDeps:

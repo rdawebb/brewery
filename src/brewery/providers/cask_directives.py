@@ -320,8 +320,14 @@ def script_env(prefix: Path) -> dict[str, str]:
 
 
 def run_script(
-    spec: Any, staged: Path, prefix: Path, *, extra_env: Mapping[str, str] | None = None
-) -> None:
+    spec: Any,
+    staged: Path,
+    prefix: Path,
+    *,
+    extra_env: Mapping[str, str] | None = None,
+    cwd: Path | None = None,
+    stdin: bytes | None = None,
+) -> bytes:
     """Run an `installer script`, or an uninstall `script`, as brew does.
 
     The script sees brew's filtered environment rather than brewery's, with the
@@ -334,6 +340,11 @@ def run_script(
         staged: Where a relative executable is; one not there is looked up on PATH.
         prefix: The Homebrew prefix.
         extra_env: Variables to set on top, as a `run` step's `env`.
+        cwd: The dir to run it in, as a `run` step's `chdir`; not with `sudo`.
+        stdin: Bytes to send in place of `input`, as a `run` step's `stdin_path`.
+
+    Returns:
+        Its stdout.
 
     Raises:
         CellarError: If there's no such executable, or it fails and `must_succeed`
@@ -359,14 +370,15 @@ def run_script(
         raise CellarError(f"script {given} does not exist")
 
     args = [str(exe), *map(str, spec.get("args") or [])]
-    stdin = "".join(_flat(spec.get("input", []))).encode()
+    if stdin is None:
+        stdin = "".join(_flat(spec.get("input", []))).encode()
     if spec.get("sudo") is True:
         proc = run_sudo(*args, stdin=stdin, env=env, check=False)
 
     else:
         try:
             proc = subprocess.run(
-                args, input=stdin, env=env, capture_output=True, check=False
+                args, input=stdin, env=env, cwd=cwd, capture_output=True, check=False
             )
 
         except OSError as exc:
@@ -376,6 +388,8 @@ def run_script(
         out = (proc.stderr or proc.stdout).decode(errors="replace").strip()
         tail = "\n".join(out.splitlines()[-5:])
         raise CellarError(f"{given} failed ({proc.returncode}): {tail}")
+
+    return proc.stdout or b""
 
 
 def _wildcard(pattern: str) -> re.Pattern[str]:

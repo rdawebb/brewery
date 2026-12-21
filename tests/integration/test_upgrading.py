@@ -262,6 +262,7 @@ class TestUpgrade:
                     "keg_only": 0,
                     "has_service": 0,
                     "post_install": 0,
+                    "post_install_steps": None,
                     "bottle_url": "https://ghcr.io/v2/homebrew/core/wget/blobs/sha256:dead",
                     "bottle_sha256": "d" * 64,
                     "bottle_cellar": ":any_skip_relocation",

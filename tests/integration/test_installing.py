@@ -12,9 +12,9 @@ import threading
 
 import msgspec
 import pytest
-from _mocks import _RecordingProgress
+from _mocks import _NullSink, _RecordingProgress
 from _repo_helpers import _add_alias, _provider_calls, zip_app
-from _rows import cask_dict
+from _rows import cask_dict, formula_dict
 
 import brewery.services.cask as cask_service
 from brewery.core.catalog.parser import load_repo_bottles
@@ -22,6 +22,7 @@ from brewery.core.errors import BrewTimeoutError, DownloadError
 from brewery.core.host import Platform
 from brewery.core.locks import lock_path
 from brewery.core.models import PackageKind
+from brewery.core.repo import Repository
 from brewery.core.shell import BrewResult
 from brewery.providers import brew as brew_mod
 from brewery.providers import pipeline
@@ -99,6 +100,133 @@ class TestInstall:
         )
         assert [p.name for p in installed] == ["yazi"]
         assert failures == []
+
+
+class TestPostInstall:
+    """Tests for running a poured formula's post-install hook."""
+
+    async def test_known_steps_run_without_brew(
+        self, brew, empty_catalog, monkeypatch
+    ) -> None:
+        """Test that a pour's declarative hook runs natively, with no `brew` call.
+
+        It writes under the real prefix, through `var` and `pkgetc`, with the
+        formula's tokens filled in.
+        """
+        from pathlib import Path
+
+        import brewery.providers.orchestrator as orch_mod
+        import brewery.services.install as install_mod
+        from brewery.core import config
+        from brewery.providers.manifest import BottleTabInfo
+
+        monkeypatch.setattr(config, "_env_cache", brew.env)
+        steps = [
+            {"type": "mkdir_p", "path": {"base": "var", "path": "hooked/run"}},
+            {
+                "type": "write",
+                "path": {"base": "pkgetc", "path": "hooked.conf"},
+                "content": "{{formula_name}} {{version.major_minor}} {{prefix}}",
+            },
+        ]
+        empty_catalog.write_formulae(
+            [
+                formula_dict(
+                    "hooked",
+                    version="2.1.0",
+                    post_install=1,
+                    post_install_steps=msgspec.json.encode(steps).decode(),
+                    bottle_url="https://ghcr.io/v2/homebrew/core/hooked/blobs/sha256:d",
+                    bottle_sha256="d" * 64,
+                    bottle_cellar=":any_skip_relocation",
+                )
+            ],
+            [],
+            [],
+        )
+
+        staged = brew.prefix.parent / "staged_hooked"
+        (staged / "bin").mkdir(parents=True)
+        (staged / "bin" / "hooked").write_text("bin")
+
+        class Downloader:
+            """Hands back a bottle path; extraction is patched to `staged`."""
+
+            def __init__(self, cache_dir, client) -> None:
+                """Accept the pipeline's arguments.
+
+                Args:
+                    cache_dir: Unused.
+                    client: Unused.
+                """
+
+            async def fetch(self, ref, *, on_progress=None) -> Path:
+                """Return a placeholder bottle path.
+
+                Args:
+                    ref: Unused.
+                    on_progress: Unused.
+
+                Returns:
+                    The path.
+                """
+                return Path("/fake/hooked.tar.gz")
+
+        async def tab(client, **kw) -> BottleTabInfo:
+            """Return a minimal tab.
+
+            Args:
+                client: Unused.
+                **kw: Unused.
+
+            Returns:
+                The tab.
+            """
+            return BottleTabInfo(
+                homebrew_version="5.1",
+                changed_files=[],
+                source_modified_time=1,
+                compiler="clang",
+                runtime_dependencies=[],
+                built_on={"os": "Macintosh"},
+                path_exec_files=[],
+                installed_size=None,
+            )
+
+        brew_calls: list[list[str]] = []
+
+        async def run_brew(args, **kw) -> BrewResult:
+            """Record a brew call.
+
+            Args:
+                args: The brew arguments.
+                **kw: Unused.
+
+            Returns:
+                A successful result.
+            """
+            brew_calls.append(args)
+            return BrewResult(stdout="", stderr="", returncode=0)
+
+        monkeypatch.setattr(pipeline, "Downloader", Downloader)
+        monkeypatch.setattr(pipeline, "fetch_bottle_tab", tab)
+        monkeypatch.setattr(
+            orch_mod, "extract_bottle", lambda bp, st, *, sink=None: staged
+        )
+        monkeypatch.setattr(orch_mod, "StreamRelocator", lambda **kw: _NullSink())
+        monkeypatch.setattr(install_mod, "run_brew", run_brew)
+
+        installed, failures = await install_packages(
+            Repository(catalog=empty_catalog), ["hooked"], kind=PackageKind.FORMULA
+        )
+
+        assert [p.name for p in installed] == ["hooked"]
+        assert failures == []
+        assert brew_calls == []
+        assert (brew.prefix / "var" / "hooked" / "run").is_dir()
+        keg = brew.cellar / "hooked" / "2.1.0"
+        conf = brew.prefix / "etc" / "hooked" / "hooked.conf"
+        assert conf.read_text() == f"hooked 2.1 {keg}"
 
 
 class TestInstallFromBottleRepo:

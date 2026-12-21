@@ -384,6 +384,7 @@ def _parse_formula(
         "post_install": bool(
             obj.get("post_install_defined", False) or obj.get("post_install_steps")
         ),
+        "post_install_steps": _json_text(obj.get("post_install_steps")),
         "bottle_url": bottle.url if bottle else None,
         "bottle_sha256": bottle.sha256 if bottle else None,
         "bottle_cellar": bottle.cellar if bottle else None,

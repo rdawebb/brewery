@@ -1,6 +1,5 @@
 """Install + upgrade orchestration: resolve the runtime closure, fetch bottles + manifests
-concurrently, and run the native pipeline in dependency order with per-formula
-brew fallback.
+concurrently, and run the native pipeline in dependency order with per-formula brew fallback.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from brewery.core.catalog.parser import platform_tag
 from brewery.core.deps import runtime_closure
@@ -32,6 +31,7 @@ from brewery.core.host import current_platform
 from brewery.core.locks import formula_lock
 from brewery.core.logging import BreweryLogger, get_logger
 from brewery.core.version import PkgVersion
+from brewery.providers import cask_steps
 from brewery.providers.bottle_config import install_etc_var
 from brewery.providers.cellar import install_to_cellar, rmtree
 from brewery.providers.downloader import BottleRef, ProgressCb
@@ -92,6 +92,11 @@ class FormulaRowP(Protocol):
     @property
     def post_install(self) -> bool:
         """Whether the formula defines a post-install step."""
+        ...
+
+    @property
+    def post_install_steps(self) -> Any | None:
+        """The formula's declarative post-install steps, if any."""
         ...
 
     @property
@@ -1010,7 +1015,7 @@ class Orchestrator:
             except asyncio.CancelledError:
                 result = await pour
                 if result.stage is None and fr.post_install:
-                    await self.brew.post_install(name)
+                    await self._post_install(name, fr, result.dest, report)
 
                 elif result.stage == "link":
                     await self.brew.link(name)
@@ -1028,7 +1033,7 @@ class Orchestrator:
 
         if result.stage is None:
             if fr.post_install:
-                await self.brew.post_install(name)  # Best-effort hook
+                await self._post_install(name, fr, result.dest, report)
 
             return Outcome.NATIVE_KEG_ONLY if fr.keg_only else Outcome.NATIVE
 
@@ -1050,6 +1055,42 @@ class Orchestrator:
         report.add_note(name, reason)
 
         return await self._brew_pour(name, upgrade=old is not None)
+
+    async def _post_install(
+        self, name: str, fr: FormulaRowP, keg: Path | None, report: InstallReport
+    ) -> None:
+        """Natively run a formula's post-install hook when every step is known.
+
+        Best effort, same as brew: a step that fails is a note, not a failed install;
+        anything the interpreter can't run falls back to `brew postinstall`.
+
+        Args:
+            name: The name of the formula.
+            fr: The formula row information.
+            keg: The keg just poured.
+            report: The InstallReport notes go to.
+        """
+        steps = fr.post_install_steps
+        if keg is None or not steps:
+            await self.brew.post_install(name)
+            return
+
+        ctx = cask_steps.formula_context(
+            name, fr.version, keg, self.cfg.prefix, self.cfg.cellar
+        )
+        if reason := cask_steps.formula_unsupported(steps, ctx):
+            log.info(event="post_install_to_brew", formula=name, reason=reason)
+            await self.brew.post_install(name)
+            return
+
+        try:
+            await asyncio.to_thread(cask_steps.run_steps, steps, ctx)
+
+        except CellarError as exc:
+            report.add_note(name, f"post_install: {exc}")
+
+        for note in ctx.notes:
+            report.add_note(name, note)
 
     async def _build(
         self,
