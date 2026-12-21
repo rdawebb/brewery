@@ -120,6 +120,12 @@ _KEYS: Mapping[str, frozenset[str]] = {
     "link_children": frozenset({"source", "target", "prefix", "suffix"}),
     "install_gzipped_executable": frozenset({"source", "target"}),
     "change_dylib_id": frozenset({"source", "id", "resolve_source"}),
+    "compile_gsettings_schemas": frozenset({"path"}),
+    "gtk_update_icon_cache": frozenset({"path"}),
+    "update_mime_database": frozenset({"path"}),
+    "update_desktop_database": frozenset({"path"}),
+    "gdk_pixbuf_query_loaders": frozenset(),
+    "init_data_dir": frozenset({"path", "using", "locale"}),
     "delete_keychain_certificate": frozenset({"name", "matching_certificate"}),
 }
 
@@ -539,6 +545,9 @@ def _step_reason(
     # Ruby's `\1` backreferences, which a literal replacement would write out
     if kind == "inreplace" and "\\" in str(step.get("after", "")):
         return "`inreplace` backreference"
+
+    if kind == "init_data_dir" and step.get("using") not in _DATA_MARKERS:
+        return f"data dir initialiser `{step.get('using')}`"
 
     for guard in step.get("guards") or []:
         if not isinstance(guard, dict) or guard.get("condition") not in (
@@ -1261,6 +1270,93 @@ def _change_dylib_id(step: Mapping[str, Any], ctx: Context) -> None:
     _codesign([source])
 
 
+# Rebuild actions: the formula whose tool refreshes a shared cache, the tool, its args
+_REBUILDS: Mapping[str, tuple[str, ...]] = {
+    "compile_gsettings_schemas": ("glib", "glib-compile-schemas"),
+    "gtk_update_icon_cache": ("gtk4", "gtk4-update-icon-cache", "-q", "-t", "-f"),
+    "update_mime_database": ("shared-mime-info", "update-mime-database"),
+    "update_desktop_database": ("desktop-file-utils", "update-desktop-database"),
+    "gdk_pixbuf_query_loaders": (
+        "gdk-pixbuf",
+        "gdk-pixbuf-query-loaders",
+        "--update-cache",
+    ),
+}
+
+# What each data dir initialiser leaves, so a second run skips it
+_DATA_MARKERS: Mapping[str, str] = {
+    "postgresql_initdb": "PG_VERSION",
+    "mysql_initialize": "mysql/general_log.CSM",
+    "mariadb_install_db": "mysql/user.frm",
+}
+
+
+def _rebuild(step: Mapping[str, Any], ctx: Context) -> None:
+    """Run a rebuild action: the owning formula's tool, on the step's `path` if any.
+
+    The icon cache falls back to gtk+3's tool without gtk4.
+
+    Args:
+        step: The step.
+        ctx: The context.
+    """
+    formula, tool, *args = _REBUILDS[step["type"]]
+    opt = ctx.prefix / "opt"
+    if formula == "gtk4" and not (opt / formula).exists():
+        formula, tool = "gtk+3", "gtk3-update-icon-cache"
+
+    path = [_path(step["path"], ctx)] if "path" in step else []
+    _run_tool(opt / formula / "bin" / tool, [*args, *path], ctx)
+
+
+def _init_data_dir(step: Mapping[str, Any], ctx: Context) -> None:
+    """Run an `init_data_dir` step, unless the data dir is already initialised.
+
+    Args:
+        step: The step.
+        ctx: The context.
+    """
+    using = step["using"]
+    path = _path(step["path"], ctx)
+    path.mkdir(parents=True, exist_ok=True)
+    if (
+        os.environ.get("HOMEBREW_GITHUB_ACTIONS")
+        or (path / _DATA_MARKERS[using]).exists()
+    ):
+        return
+
+    bin_ = ctx.roots["bin"]
+    if using == "postgresql_initdb":
+        locale = step.get("locale") or "en_US.UTF-8"
+        _run_tool(bin_ / "initdb", [f"--locale={locale}", "-E", "UTF-8", path], ctx)
+        return
+
+    mysql = using == "mysql_initialize"
+    _run_tool(
+        bin_ / ("mysqld" if mysql else "mysql_install_db"),
+        [
+            "--initialize-insecure" if mysql else "--verbose",
+            f"--user={ctx.values['user']}",
+            f"--basedir={ctx.roots['prefix']}",
+            f"--datadir={path}",
+            "--tmpdir=/tmp",  # The hook's env has no TMPDIR, as brew unsets it
+        ],
+        ctx,
+    )
+
+
+def _run_tool(exe: Path, args: list[Any], ctx: Context) -> None:
+    """Run a formula's tool in the hook's environment.
+
+    Args:
+        exe: The tool.
+        args: Its args.
+        ctx: The context.
+    """
+    spec = {"executable": str(exe), "args": args}
+    run_script(spec, Path("/"), ctx.prefix, cwd=ctx.cwd, env=ctx.env)
+
+
 def _delete_keychain_certificate(step: Mapping[str, Any], ctx: Context) -> None:
     """Run a `delete_keychain_certificate` step, for one certificate or all so named.
 
@@ -1319,5 +1415,7 @@ _RUNNERS: Mapping[str, Callable[[Mapping[str, Any], Context], None]] = {
     "link_children": _link_children,
     "install_gzipped_executable": _install_gzipped_executable,
     "change_dylib_id": _change_dylib_id,
+    **dict.fromkeys(_REBUILDS, _rebuild),
+    "init_data_dir": _init_data_dir,
     "delete_keychain_certificate": _delete_keychain_certificate,
 }

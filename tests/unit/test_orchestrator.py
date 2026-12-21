@@ -1149,7 +1149,7 @@ class TestKegOnlyPostInstall:
                 "post_install: `inreplace` step failed",
                 False,
             ),
-            ({"type": "compile_gsettings_schemas"}, None, True),
+            ({"type": "configure_glibc_runtime"}, None, True),
         ],
         ids=["native", "failed_step", "unknown_type"],
     )

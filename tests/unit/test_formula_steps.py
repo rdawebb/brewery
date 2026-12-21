@@ -332,15 +332,164 @@ def test_ruby_changes_its_dylib_id(prefix, monkeypatch) -> None:
     assert calls == [("id", real, ["-id", new_id]), ("sign", [real])]
 
 
+def _tool(path: Path, log: Path) -> None:
+    """A fake tool at `path` that appends its name and args to `log`.
+
+    Args:
+        path: Where the tool goes.
+        log: The file it appends to.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'#!/bin/sh\necho "${{0##*/}} $*" >> {log}\n')
+    path.chmod(0o755)
+
+
+@pytest.mark.parametrize(
+    ("kind", "formula", "tool", "args"),
+    [
+        ("compile_gsettings_schemas", "glib", "glib-compile-schemas", ""),
+        ("gtk_update_icon_cache", "gtk4", "gtk4-update-icon-cache", "-q -t -f "),
+        ("update_mime_database", "shared-mime-info", "update-mime-database", ""),
+        (
+            "update_desktop_database",
+            "desktop-file-utils",
+            "update-desktop-database",
+            "",
+        ),
+    ],
+)
+def test_rebuild_actions_run_the_owning_formulas_tool(
+    prefix, kind, formula, tool, args
+) -> None:
+    """Test that a rebuild action runs its formula's opt tool on the prefix path."""
+    log = prefix.parent / "log"
+    _tool(prefix / "opt" / formula / "bin" / tool, log)
+    ctx = _ctx(prefix, "baobab", "49.0")
+    steps = [{"type": kind, "path": {"base": "homebrew_prefix", "path": "share/x"}}]
+
+    assert formula_unsupported(steps, ctx) == ""
+    run_steps(steps, ctx)
+
+    assert log.read_text() == f"{tool} {args}{prefix}/share/x\n"
+
+
+def test_icon_cache_falls_back_to_gtk3(prefix) -> None:
+    """Test that the icon cache uses gtk+3's tool when gtk4 isn't installed."""
+    log = prefix.parent / "log"
+    _tool(prefix / "opt" / "gtk+3" / "bin" / "gtk3-update-icon-cache", log)
+    ctx = _ctx(prefix, "aravis", "0.8")
+    path = {"base": "homebrew_prefix", "path": "share/icons/hicolor"}
+
+    run_steps([{"type": "gtk_update_icon_cache", "path": path}], ctx)
+
+    want = f"gtk3-update-icon-cache -q -t -f {prefix}/share/icons/hicolor\n"
+    assert log.read_text() == want
+
+
+def test_gdk_pixbuf_updates_its_loader_cache(prefix) -> None:
+    """Test that `gdk_pixbuf_query_loaders` takes no path."""
+    log = prefix.parent / "log"
+    _tool(prefix / "opt" / "gdk-pixbuf" / "bin" / "gdk-pixbuf-query-loaders", log)
+    ctx = _ctx(prefix, "gdk-pixbuf", "2.42")
+    steps = [{"type": "gdk_pixbuf_query_loaders"}]
+
+    assert formula_unsupported(steps, ctx) == ""
+    run_steps(steps, ctx)
+
+    assert log.read_text() == "gdk-pixbuf-query-loaders --update-cache\n"
+
+
+def test_a_missing_tool_fails_the_step(prefix) -> None:
+    """Test that a rebuild action without its tool installed fails, for a note."""
+    ctx = _ctx(prefix, "baobab", "49.0")
+    path = {"base": "homebrew_prefix", "path": "share/glib-2.0/schemas"}
+
+    with pytest.raises(CellarError, match="glib-compile-schemas"):
+        run_steps([{"type": "compile_gsettings_schemas", "path": path}], ctx)
+
+
+@pytest.mark.parametrize(
+    ("name", "using", "tool", "args"),
+    [
+        (
+            "postgresql@17",
+            "postgresql_initdb",
+            "initdb",
+            "--locale=en_US.UTF-8 -E UTF-8 {d}",
+        ),
+        (
+            "mysql",
+            "mysql_initialize",
+            "mysqld",
+            "--initialize-insecure --user={u} --basedir={k} --datadir={d} --tmpdir=/tmp",
+        ),
+        (
+            "mariadb",
+            "mariadb_install_db",
+            "mysql_install_db",
+            "--verbose --user={u} --basedir={k} --datadir={d} --tmpdir=/tmp",
+        ),
+    ],
+)
+def test_init_data_dir_runs_its_initialiser_once(
+    prefix, monkeypatch, name, using, tool, args
+) -> None:
+    """Test that the data dir is made and initialised, and skipped once it has been."""
+    monkeypatch.delenv("HOMEBREW_GITHUB_ACTIONS", raising=False)
+    log = prefix.parent / "log"
+    ctx = _ctx(prefix, name, "1.0")
+    keg = ctx.roots["prefix"]
+    _tool(keg / "bin" / tool, log)
+    step = {
+        "type": "init_data_dir",
+        "path": {"base": "var", "path": name},
+        "using": using,
+    }
+
+    assert formula_unsupported([step], ctx) == ""
+    run_steps([step], ctx)
+
+    data = prefix / "var" / name
+    want = args.format(d=data, u=ctx.values["user"], k=keg)
+    assert data.is_dir()
+    assert log.read_text() == f"{tool} {want}\n"
+
+    marker = data / cask_steps._DATA_MARKERS[using]
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
+    run_steps([step], ctx)
+
+    assert log.read_text().count("\n") == 1
+
+
+def test_init_data_dir_skips_on_github_actions(prefix, monkeypatch) -> None:
+    """Test that brew's CI switch skips initialising, after making the dir."""
+    monkeypatch.setenv("HOMEBREW_GITHUB_ACTIONS", "1")
+    ctx = _ctx(prefix, "mysql", "9.0")
+    step = {
+        "type": "init_data_dir",
+        "path": {"base": "var", "path": "mysql"},
+        "using": "mysql_initialize",
+    }
+
+    run_steps([step], ctx)  # No mysqld: running it would fail
+
+    assert (prefix / "var" / "mysql").is_dir()
+
+
 @pytest.mark.parametrize(
     ("steps", "reason"),
     [
-        ([{"type": "compile_gsettings_schemas"}], "step `compile_gsettings_schemas`"),
+        ([{"type": "configure_glibc_runtime"}], "step `configure_glibc_runtime`"),
         (
             [{"type": "mkdir_p", "path": {"path": "x", "base": "staged_path"}}],
             "base `staged_path`",
         ),
         ([{"type": "touch", "path": {"path": "{{token}}"}}], "template `{{token}}`"),
+        (
+            [{"type": "init_data_dir", "path": {"path": "x"}, "using": "redis"}],
+            "data dir initialiser `redis`",
+        ),
         (
             [{"type": "run", "command": {"path": "x"}, "sudo": True}],
             "`run` step's `sudo`",
