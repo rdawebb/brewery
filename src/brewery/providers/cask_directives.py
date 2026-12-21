@@ -327,6 +327,7 @@ def run_script(
     extra_env: Mapping[str, str] | None = None,
     cwd: Path | None = None,
     stdin: bytes | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> bytes:
     """Run an `installer script`, or an uninstall `script`, as brew does.
 
@@ -342,6 +343,7 @@ def run_script(
         extra_env: Variables to set on top, as a `run` step's `env`.
         cwd: The dir to run it in, as a `run` step's `chdir`; not with `sudo`.
         stdin: Bytes to send in place of `input`, as a `run` step's `stdin_path`.
+        env: The environment to start from in place of `script_env`'s.
 
     Returns:
         Its stdout.
@@ -355,7 +357,7 @@ def run_script(
     if not isinstance(given, str) or not given:
         raise CellarError("script has no executable")
 
-    env = script_env(prefix) | dict(extra_env or {})
+    env = dict(script_env(prefix) if env is None else env) | dict(extra_env or {})
 
     exe = staged / os.path.expanduser(given)  # An absolute path replaces `staged`
     if exe.exists():

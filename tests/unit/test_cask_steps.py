@@ -351,8 +351,12 @@ def test_run_expands_args_and_env(ctx, monkeypatch) -> None:
     """Test that a relative command stays a name, with args and env expanded."""
     seen = {}
 
-    def run_script(spec, staged, prefix, *, extra_env=None, cwd=None, stdin=None):
-        seen.update(spec=spec, staged=staged, env=extra_env, cwd=cwd, stdin=stdin)
+    def run_script(
+        spec, staged, prefix, *, extra_env=None, cwd=None, stdin=None, env=None
+    ):
+        seen.update(
+            spec=spec, staged=staged, env=extra_env, cwd=cwd, stdin=stdin, base=env
+        )
         return b""
 
     monkeypatch.setattr(cask_steps, "run_script", run_script)
@@ -373,6 +377,7 @@ def test_run_expands_args_and_env(ctx, monkeypatch) -> None:
     }
     assert seen["env"] == {"V": "2"}
     assert seen["cwd"] is None
+    assert seen["base"] is None  # A cask's commands keep `script_env`
     assert seen["stdin"] is None
 
 

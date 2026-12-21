@@ -1075,19 +1075,22 @@ class Orchestrator:
             await self.brew.post_install(name)
             return
 
-        ctx = cask_steps.formula_context(
-            name, fr.version, keg, self.cfg.prefix, self.cfg.cellar
-        )
-        if reason := cask_steps.formula_unsupported(steps, ctx):
-            log.info(event="post_install_to_brew", formula=name, reason=reason)
-            await self.brew.post_install(name)
-            return
+        with tempfile.TemporaryDirectory(
+            prefix=f"{name}-postinstall-", ignore_cleanup_errors=True
+        ) as home:
+            ctx = cask_steps.formula_context(
+                name, fr.version, keg, self.cfg.prefix, self.cfg.cellar, home=Path(home)
+            )
+            if reason := cask_steps.formula_unsupported(steps, ctx):
+                log.info(event="post_install_to_brew", formula=name, reason=reason)
+                await self.brew.post_install(name)
+                return
 
-        try:
-            await asyncio.to_thread(cask_steps.run_steps, steps, ctx)
+            try:
+                await asyncio.to_thread(cask_steps.run_steps, steps, ctx)
 
-        except CellarError as exc:
-            report.add_note(name, f"post_install: {exc}")
+            except CellarError as exc:
+                report.add_note(name, f"post_install: {exc}")
 
         for note in ctx.notes:
             report.add_note(name, note)

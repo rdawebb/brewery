@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import gzip
 import stat
 import sys
+from pathlib import Path
 
 import pytest
 
 from brewery.core.errors import CellarError
+from brewery.providers import cask_steps
 from brewery.providers.cask_steps import formula_context, formula_unsupported, run_steps
 
 
@@ -33,12 +36,14 @@ def _ctx(prefix, name: str, version: str):
         version: Its version.
 
     Returns:
-        The context, with the keg created.
+        The context, with the keg and its throwaway HOME created.
     """
     keg = prefix / "Cellar" / name / version
     keg.mkdir(parents=True)
+    home = prefix.parent / "home"
+    home.mkdir(exist_ok=True)
 
-    return formula_context(name, version, keg, prefix, prefix / "Cellar")
+    return formula_context(name, version, keg, prefix, prefix / "Cellar", home=home)
 
 
 def on(value: str) -> dict[str, str]:
@@ -182,6 +187,149 @@ def test_warn_is_kept_for_the_caller(prefix) -> None:
     run_steps([{"type": "warn", "message": "{{formula_name}} needs a look"}], ctx)
 
     assert ctx.notes == ["foo needs a look"]
+
+
+def test_run_gets_a_throwaway_home_without_secrets(prefix, monkeypatch) -> None:
+    """Test that a hook's command runs in its own HOME, and without brew's secrets."""
+    monkeypatch.setenv("HOMEBREW_GITHUB_API_TOKEN", "secret")
+    monkeypatch.setenv("HOMEBREW_NO_ANALYTICS", "1")
+    ctx = _ctx(prefix, "foo", "1.0")
+    steps = [
+        {
+            "command": {"path": "/bin/sh"},
+            "args": ["-c", 'echo "$HOME"; pwd; env'],
+            "stdout_path": {"path": "{{var}}/out"},
+            "type": "run",
+        }
+    ]
+    run_steps(steps, ctx)
+
+    home, cwd, *env = (prefix / "var" / "out").read_text().splitlines()
+    assert Path(home) == Path(cwd).resolve() == (prefix.parent / "home").resolve()
+    assert "HOMEBREW_NO_ANALYTICS=1" in env
+    assert not [v for v in env if "secret" in v]
+
+
+def test_postgresql_links_its_dirs_and_suffixed_bins(prefix) -> None:
+    """Test `postgresql@17`: `link_dir` and a suffixed `link_children` into the prefix."""
+    ctx = _ctx(prefix, "postgresql@17", "17.6")
+    keg = ctx.roots["prefix"]
+    for rel in ("bin/psql", "include/postgresql/server/pg.h", "lib/postgresql/x.so"):
+        (keg / rel).parent.mkdir(parents=True, exist_ok=True)
+        (keg / rel).write_text(rel)
+    (keg / "lib/postgresql/.DS_Store").write_text("")
+    (keg / "lib/postgresql/y.so").symlink_to("x.so")
+    stale = prefix / "include" / "postgresql@17" / "server"
+    stale.parent.mkdir(parents=True)
+    stale.symlink_to("/nowhere")  # Replaced by a real dir
+    steps = [
+        {
+            "source": {"base": "prefix", "path": f"{sub}/postgresql"},
+            "target": {
+                "base": "homebrew_prefix",
+                "path": f"{sub}/{{{{formula_name}}}}",
+            },
+            "type": "link_dir",
+        }
+        for sub in ("include", "lib")
+    ] + [
+        {
+            "source": {"base": "prefix", "path": "bin"},
+            "target": {"base": "homebrew_prefix", "path": "bin"},
+            "suffix": "-{{version.major}}",
+            "type": "link_children",
+        }
+    ]
+
+    assert formula_unsupported(steps, ctx) == ""
+    run_steps(steps, ctx)
+
+    header = prefix / "include" / "postgresql@17" / "server" / "pg.h"
+    assert header.read_text() == "include/postgresql/server/pg.h"
+    assert not header.parent.is_symlink()
+    assert header.readlink().parts[:3] == ("..", "..", "..")  # Relative
+    lib = prefix / "lib" / "postgresql@17"
+    assert sorted(p.name for p in lib.iterdir()) == ["x.so", "y.so"]
+    # A link in the keg is linked to, not followed
+    assert (
+        lib / (lib / "y.so").readlink()
+        == lib / "../../Cellar/postgresql@17/17.6/lib/postgresql/y.so"
+    )
+    assert (prefix / "bin" / "psql-17").read_text() == "bin/psql"
+
+
+def test_bazel_unpacks_its_gzipped_executable(prefix) -> None:
+    """Test `bazel`: the gzipped binary is unpacked executable and the archive removed.
+
+    Run again, with the archive gone, it does nothing.
+    """
+    ctx = _ctx(prefix, "bazel", "8.4.2")
+    gz = ctx.roots["libexec"] / "bin" / "bazel-real.gz"
+    gz.parent.mkdir(parents=True)
+    gz.write_bytes(gzip.compress(b"#!/bin/sh\n"))
+    steps = [
+        {
+            "source": {"base": "libexec", "path": "bin/bazel-real.gz"},
+            "target": {"base": "libexec", "path": "bin/bazel-real"},
+            "type": "install_gzipped_executable",
+        }
+    ]
+
+    assert formula_unsupported(steps, ctx) == ""
+    run_steps(steps, ctx)
+    run_steps(steps, ctx)
+
+    real = gz.with_name("bazel-real")
+    assert real.read_bytes() == b"#!/bin/sh\n"
+    assert real.stat().st_mode & 0o777 == 0o755
+    assert sorted(p.name for p in gz.parent.iterdir()) == ["bazel-real"]
+
+
+def test_a_truncated_gzip_fails_the_step(prefix) -> None:
+    """Test that a truncated archive fails the step, leaving the source in place."""
+    ctx = _ctx(prefix, "bazel", "8.4.2")
+    gz = ctx.roots["prefix"] / "x.gz"
+    gz.write_bytes(gzip.compress(b"x" * 1000)[:-12])
+    step = {
+        "source": {"base": "prefix", "path": "x.gz"},
+        "target": {"base": "prefix", "path": "bin/x"},
+        "type": "install_gzipped_executable",
+    }
+
+    with pytest.raises(CellarError):
+        run_steps([step], ctx)
+
+    assert sorted(p.name for p in gz.parent.iterdir()) == ["bin", "x.gz"]
+
+
+def test_ruby_changes_its_dylib_id(prefix, monkeypatch) -> None:
+    """Test `ruby`: the resolved dylib gets its new id, then is re-signed."""
+    calls: list = []
+    monkeypatch.setattr(
+        cask_steps, "_run_install_name_tool", lambda p, a: calls.append(("id", p, a))
+    )
+    monkeypatch.setattr(cask_steps, "_codesign", lambda ps: calls.append(("sign", ps)))
+    ctx = _ctx(prefix, "ruby", "3.4.7")
+    lib = ctx.roots["lib"]
+    lib.mkdir()
+    (lib / "libruby.3.4.dylib").write_text("")
+    (lib / "libruby.dylib").symlink_to("libruby.3.4.dylib")
+    steps = [
+        {
+            "source": {"base": "prefix", "path": "lib/libruby.dylib"},
+            "id": "{{HOMEBREW_PREFIX}}/opt/ruby@{{version.major_minor}}/lib/"
+            "libruby.{{version.major_minor}}.dylib",
+            "resolve_source": True,
+            "type": "change_dylib_id",
+        }
+    ]
+
+    assert formula_unsupported(steps, ctx) == ""
+    run_steps(steps, ctx)
+
+    real = (lib / "libruby.3.4.dylib").resolve()
+    new_id = f"{prefix}/opt/ruby@3.4/lib/libruby.3.4.dylib"
+    assert calls == [("id", real, ["-id", new_id]), ("sign", [real])]
 
 
 @pytest.mark.parametrize(

@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import getpass
 import glob
+import gzip
 import hashlib
 import os
 import re
@@ -29,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from brewery.core.errors import CellarError
+from brewery.core.errors import CellarError, RelocationError
 from brewery.core.logging import BreweryLogger, get_logger
 from brewery.core.sudo import run_sudo
 from brewery.core.version import version_parts
@@ -37,10 +38,14 @@ from brewery.providers.cask_directives import (
     braces,
     remove,
     run_script,
+    script_env,
     sudo_each,
     tolerate,
     undeletable,
 )
+from brewery.providers.linker import make_relative_symlink
+from brewery.providers.relocator.macho import _run_install_name_tool
+from brewery.providers.relocator.tools import _codesign
 
 log: BreweryLogger = get_logger(name=__name__)
 
@@ -111,6 +116,10 @@ _KEYS: Mapping[str, frozenset[str]] = {
         }
     ),
     "warn": frozenset({"message"}),
+    "link_dir": frozenset({"source", "target"}),
+    "link_children": frozenset({"source", "target", "prefix", "suffix"}),
+    "install_gzipped_executable": frozenset({"source", "target"}),
+    "change_dylib_id": frozenset({"source", "id", "resolve_source"}),
     "delete_keychain_certificate": frozenset({"name", "matching_certificate"}),
 }
 
@@ -131,6 +140,9 @@ _BASES = frozenset(
         "search_path",
     }
 )
+
+# The variables brew clears before a formula's hook runs
+_SECRET = re.compile("cookie|key|token|password|passphrase|auth", re.IGNORECASE)
 
 # `{{…}}` tokens: `Context.values`' keys; leaves any other verbatim
 _TOKENS = frozenset(
@@ -176,12 +188,16 @@ class Context:
         values: The `{{…}}` template values.
         prefix: The Homebrew prefix, whose `bin` and `sbin` lead a `run` step's PATH.
         notes: What `warn` steps said, for the caller to show.
+        env: The environment `run` steps start from, in place of `script_env`'s.
+        cwd: Where a `run` step without `chdir` runs, in place of brewery's own.
     """
 
     roots: Mapping[str, Path]
     values: Mapping[str, str]
     prefix: Path
     notes: list[str] = field(default_factory=list)
+    env: Mapping[str, str] | None = None
+    cwd: Path | None = None
 
 
 def context(
@@ -228,16 +244,20 @@ def context(
 
 
 def formula_context(
-    name: str, version: str, keg: Path, prefix: Path, cellar: Path
+    name: str, version: str, keg: Path, prefix: Path, cellar: Path, *, home: Path
 ) -> Context:
     """Build the context a formula's `post_install_steps` run in.
+
+    The steps run with a temp HOME that also serves as the working directory; derived
+    from Homebrew's script env, with secrets removed.
 
     Args:
         name: The formula's name.
         version: Its version, without the revision.
-        keg: Its versioned keg in the Cellar, which brew's `prefix` is here.
+        keg: Its versioned installation dir.
         prefix: The Homebrew prefix.
         cellar: The Homebrew Cellar.
+        home: Temp empty dir used for HOME and working dir, kept until steps finish.
 
     Returns:
         The context.
@@ -266,8 +286,14 @@ def formula_context(
         **{k: str(v) for k, v in roots.items()},  # brew's path tokens
     }
     roots |= {"frameworks": keg / "Frameworks", "homebrew_prefix": prefix}
+    env = {k: v for k, v in script_env(prefix).items() if not _SECRET.search(k)}
+    env |= {
+        "HOME": str(home),
+        "GIT_TERMINAL_PROMPT": "0",  # stdin is closed: a prompt would only hang
+        "PYTHONDONTWRITEBYTECODE": "1",  # No `.pyc` left in the keg
+    }
 
-    return Context(roots, values, prefix)
+    return Context(roots, values, prefix, env=env, cwd=home)
 
 
 def _common_values(version: str, prefix: Path, cellar: Path) -> dict[str, str]:
@@ -482,6 +508,8 @@ def run_steps(
                 ValueError,
                 re.error,
                 shutil.Error,
+                EOFError,  # A truncated gzip
+                RelocationError,
             ) as exc:
                 raise CellarError(f"`{kind}` step failed: {exc}") from exc
 
@@ -735,6 +763,7 @@ def _write(step: Mapping[str, Any], ctx: Context) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     with os.fdopen(fd, "w") as f:
         f.write(_expand(step["content"], ctx))
+
     os.replace(tmp, path)
 
 
@@ -800,6 +829,7 @@ def _copy(step: Mapping[str, Any], ctx: Context) -> None:
     if step.get("recursive") is not True:
         if overwrite and dest.is_symlink():
             dest.unlink()
+
         shutil.copy(source, dest)
         return
 
@@ -825,6 +855,7 @@ def _replace_copy(source: str | Path, dest: str | Path) -> None:
     """
     with contextlib.suppress(FileNotFoundError):
         os.unlink(dest)
+
     shutil.copy2(source, dest)
 
 
@@ -905,6 +936,7 @@ def _link(source: str, target: Path, step: Mapping[str, Any]) -> None:
     if force:
         with contextlib.suppress(OSError):  # As `rm_f`: a dir in the way stays
             target.unlink()
+
     target.symlink_to(source)
 
 
@@ -1072,6 +1104,7 @@ def _terminate_process(step: Mapping[str, Any], ctx: Context) -> None:
     name = _expand(step["name"], ctx)
     if step.get("match") == "full":
         cmd = ["/usr/bin/pkill", "-f", name]
+
     else:
         cmd = ["/usr/bin/killall", name]
 
@@ -1079,6 +1112,7 @@ def _terminate_process(step: Mapping[str, Any], ctx: Context) -> None:
     for attempt in range(attempts):
         if step.get("sudo") is True:
             proc = run_sudo(*cmd, check=False)
+
         else:
             proc = subprocess.run(cmd, capture_output=True, check=False)
 
@@ -1111,6 +1145,7 @@ def _run(step: Mapping[str, Any], ctx: Context) -> None:
         if spec.get("base", "relative") == "relative"
         else str(_path(spec, ctx))
     )
+
     out = run_script(
         {
             "executable": command,
@@ -1120,7 +1155,8 @@ def _run(step: Mapping[str, Any], ctx: Context) -> None:
         Path("/"),  # Not a dir to look in: an absolute path, or a name on PATH
         ctx.prefix,
         extra_env={k: _expand(str(v), ctx) for k, v in (step.get("env") or {}).items()},
-        cwd=_path(step["chdir"], ctx) if "chdir" in step else None,
+        cwd=_path(step["chdir"], ctx) if "chdir" in step else ctx.cwd,
+        env=ctx.env,
         stdin=_path(step["stdin_path"], ctx).read_bytes()
         if "stdin_path" in step
         else None,
@@ -1140,6 +1176,89 @@ def _warn(step: Mapping[str, Any], ctx: Context) -> None:
         ctx: The context.
     """
     ctx.notes.append(_expand(step["message"], ctx))
+
+
+def _link_dir(step: Mapping[str, Any], ctx: Context) -> None:
+    """Run a `link_dir` step: mirror `source`'s tree under `target`, linking its files.
+
+    A real dir already in the way is merged into; anything else is replaced.
+
+    Args:
+        step: The step.
+        ctx: The context.
+    """
+    source, target = _path(step["source"], ctx), _path(step["target"], ctx)
+    for root, dirs, files in os.walk(source):
+        dest = target / os.path.relpath(root, source)
+
+        if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
+            dest.unlink()
+
+        dest.mkdir(parents=True, exist_ok=True)
+
+        # A link to a dir is linked, not walked
+        for name in files + [d for d in dirs if os.path.islink(os.path.join(root, d))]:
+            link = dest / name
+            if name != ".DS_Store" and (link.is_symlink() or not link.is_dir()):
+                make_relative_symlink(link, Path(root, name))
+
+
+def _link_children(step: Mapping[str, Any], ctx: Context) -> None:
+    """Run a `link_children` step: link each child of `source` into `target`.
+
+    Args:
+        step: The step.
+        ctx: The context.
+    """
+    target = _path(step["target"], ctx)
+    target.mkdir(parents=True, exist_ok=True)
+    before, after = (_expand(str(step.get(k, "")), ctx) for k in ("prefix", "suffix"))
+
+    for child in _path(step["source"], ctx).iterdir():
+        make_relative_symlink(target / f"{before}{child.name}{after}", child)
+
+
+def _install_gzipped_executable(step: Mapping[str, Any], ctx: Context) -> None:
+    """Run an `install_gzipped_executable` step, if its source is still there.
+
+    Args:
+        step: The step.
+        ctx: The context.
+    """
+    source = _path(step["source"], ctx)
+    if not source.exists():
+        return
+
+    target = _path(step["target"], ctx)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staged = target.with_name(f".{target.name}.install-step")
+
+    try:
+        with gzip.open(source) as src, staged.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+
+        staged.chmod(0o755)
+        staged.replace(target)
+
+    finally:
+        staged.unlink(missing_ok=True)
+
+    source.unlink()
+
+
+def _change_dylib_id(step: Mapping[str, Any], ctx: Context) -> None:
+    """Run a `change_dylib_id` step, re-signing the dylib after.
+
+    Args:
+        step: The step.
+        ctx: The context.
+    """
+    source = _path(step["source"], ctx)
+    if step.get("resolve_source") is True:
+        source = source.resolve()
+
+    _run_install_name_tool(source, ["-id", _expand(step["id"], ctx)])
+    _codesign([source])
 
 
 def _delete_keychain_certificate(step: Mapping[str, Any], ctx: Context) -> None:
@@ -1196,5 +1315,9 @@ _RUNNERS: Mapping[str, Callable[[Mapping[str, Any], Context], None]] = {
     "terminate_process": _terminate_process,
     "run": _run,
     "warn": _warn,
+    "link_dir": _link_dir,
+    "link_children": _link_children,
+    "install_gzipped_executable": _install_gzipped_executable,
+    "change_dylib_id": _change_dylib_id,
     "delete_keychain_certificate": _delete_keychain_certificate,
 }
