@@ -458,12 +458,12 @@ class TestRepoBottle:
             (
                 Platform("amd64", "macos", macos_major=15),
                 "prompt",
-                {"ninja": [], "zlib": ["ninja"]},
+                {"ninja": [], "zlib": ["libpc", "ninja", "re2c"]},
             ),
             (
                 Platform("amd64", "macos", macos_major=15),
                 "never",
-                {"ninja": [], "zlib": ["ninja"]},
+                {"ninja": [], "zlib": ["libpc", "ninja", "re2c"]},
             ),
             (Platform("arm64", "macos", macos_major=15), "prompt", {}),
         ],
@@ -473,8 +473,9 @@ class TestRepoBottle:
     ) -> None:
         """Test that an Intel Mac lists builds whatever its setting, a repo bottle aside.
 
-        Each comes with the build deps it's missing: zlib's pkgconf is installed,
-        and ninja, with no bottle either, builds too.
+        Each comes with everything its build would pour: zlib's missing build dep ninja
+        and ninja's runtime dep re2c, and installed pkgconf's missing libpc; ninja, with
+        no bottle either, builds too.
         """
         (tmp_path / "INSTALL_RECEIPT.json").write_text("{}")
         catalog.write_formulae(
@@ -487,6 +488,8 @@ class TestRepoBottle:
             [
                 {"pkg": "zlib", "dep": "ninja", "kind": "build"},
                 {"pkg": "zlib", "dep": "pkgconf", "kind": "build"},
+                {"pkg": "ninja", "dep": "re2c", "kind": "runtime"},
+                {"pkg": "pkgconf", "dep": "libpc", "kind": "runtime"},
             ],
             [],
         )

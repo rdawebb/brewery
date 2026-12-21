@@ -117,8 +117,8 @@ def preview_builds(repo: Repository, names: list[str]) -> dict[str, list[str]]:
         names: Canonical names of the formulae being considered.
 
     Returns:
-        A mapping of formula names -> missing build deps, or empty when no build
-        confirmation is needed.
+        A mapping of formula names -> their build deps and those deps' runtime
+        closure not yet installed, or empty when no build confirmation is needed.
     """
     builds = source_builds(names, catalog=repo.catalog, cache_mgr=repo.cache_mgr)
     if builds and recheck_repo(repo.catalog):
@@ -140,7 +140,8 @@ def install_extras(
     Returns:
         Tuple of (sorted names of the missing formulae the named formulae and casks
         need, the installed formulae it would upgrade, each formula it would ask to
-        build from source -> its missing build deps).
+        build from source -> its build deps and their runtime closure not yet
+        installed).
     """
     casks = _casks(repo, names, kind)
     formulae = [n for n in names if n not in casks]

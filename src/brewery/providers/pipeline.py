@@ -10,6 +10,7 @@ import httpx2
 
 from brewery.core.catalog.parser import candidate_tags
 from brewery.core.config import BreweryENV, get_brewery_env
+from brewery.core.deps import runtime_closure
 from brewery.core.host import Platform, current_platform, is_intel_mac
 from brewery.core.settings import Settings, load_settings
 from brewery.providers.base import PackageBackend
@@ -79,18 +80,19 @@ def asks_to_build() -> bool:
 def source_builds(
     names: Iterable[str], *, catalog: CatalogSource, cache_mgr: InstalledSource
 ) -> dict[str, list[str]]:
-    """The formulae no usable bottle covers, so a run would build them from source.
+    """Formulae that would be built from source on Intel macOS.
 
-    Empty on any platform other than Intel macOS.
+    Returns an empty dictionary on other platforms; unknown formulae are ignored.
 
     Args:
-        names: Canonical names of the formulae a run would pour.
-        catalog: The catalog backing formula lookups.
-        cache_mgr: Installed-state cache, for the adapter.
+        names: Canonical names of the formulae to check.
+        catalog: Catalog used to look up formulae and their dependencies.
+        cache_mgr: Installed-state cache used by the catalog adapter.
 
     Returns:
-        Each name that would build, sorted -> its build deps not yet installed;
-        build deps with no bottle of their own are listed too.
+        Dict mapping each formula that would build, sorted -> a sorted list of its
+        build deps and their runtime closure not yet installed; a build dep with no
+        usable bottle builds too, so it gets an entry of its own.
     """
     plat = current_platform()
     if not is_intel_mac(plat):
@@ -102,7 +104,16 @@ def source_builds(
     _, builds = with_build_deps(names, adapter)
 
     return {
-        n: [d for d in adapter.build_deps(n) if not adapter.is_satisfied(d)]
+        n: sorted(
+            d
+            for d in runtime_closure(
+                adapter.build_deps(n),
+                adapter.runtime_deps,
+                adapter.resolve_alias,
+                include_roots=True,
+            )
+            if not adapter.is_satisfied(d)
+        )
         for n in sorted(builds)
     }
 
