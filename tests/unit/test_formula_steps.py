@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import gzip
+import os
+import platform
 import stat
 import sys
 from pathlib import Path
@@ -11,7 +13,12 @@ import pytest
 
 from brewery.core.errors import CellarError
 from brewery.providers import cask_steps
-from brewery.providers.cask_steps import formula_context, formula_unsupported, run_steps
+from brewery.providers.cask_steps import (
+    formula_context,
+    formula_unsupported,
+    run_steps,
+    unsupported,
+)
 
 
 @pytest.fixture
@@ -475,6 +482,197 @@ def test_init_data_dir_skips_on_github_actions(prefix, monkeypatch) -> None:
     run_steps([step], ctx)  # No mysqld: running it would fail
 
     assert (prefix / "var" / "mysql").is_dir()
+
+
+def _script(path: Path, body: str) -> None:
+    """An executable shell script.
+
+    Args:
+        path: Where it goes.
+        body: Its body, after the shebang.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+
+
+def test_gcc_runtime_is_a_no_op_on_macos_only(prefix) -> None:
+    """Test that GCC's runtime set-up does nothing on macOS, and goes to brew on Linux."""
+    ctx = _ctx(prefix, "gcc", "16.2.0")
+    steps = [{"type": "configure_gcc_runtime"}]
+
+    if sys.platform != "darwin":
+        assert formula_unsupported(steps, ctx) == "step `configure_gcc_runtime`"
+        return
+
+    assert formula_unsupported(steps, ctx) == ""
+    run_steps(steps, ctx)
+
+    assert not (prefix / "lib").exists()
+
+
+def test_clang_points_at_the_clt_sdk(prefix) -> None:
+    """Test that llvm's clang config names the CLT SDK for each arch and system."""
+    ctx = _ctx(prefix, "llvm@21", "21.1.8")
+    steps = [{"type": "configure_clang_system"}]
+
+    assert formula_unsupported(steps, ctx) == ""
+    run_steps(steps, ctx)
+
+    config = prefix / "etc" / "clang"
+    if sys.platform != "darwin":
+        assert not config.exists()
+        return
+
+    macos = platform.mac_ver()[0].split(".")[0]
+    kernel = os.uname().release.split(".")[0]
+    want = f"-isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX{macos}.sdk\n"
+    names = {
+        f"{a}-apple-{s}.cfg"
+        for a in ("arm64", "x86_64", "aarch64")
+        for s in (f"darwin{kernel}", f"macosx{macos}")
+    }
+    assert {p.name for p in config.iterdir()} == names
+    assert {p.read_text() for p in config.iterdir()} == {want}
+
+
+def test_php_sets_up_pear_and_pecl(prefix) -> None:
+    """Test that `configure_php` links PECL, copies and configures PEAR, and OPcache."""
+    log = prefix.parent / "log"
+    ctx = _ctx(prefix, "php@8.4", "8.4.29")
+    keg = ctx.roots["prefix"]
+    _script(keg / "bin" / "php-config", "echo /x/lib/php/20240924")
+    _tool(keg / "bin" / "pear", log)
+    pear = keg / "share" / "php@8.4" / "pear"
+    (pear / ".channels").mkdir(parents=True)
+    (pear / ".channels" / "pecl.php.net.reg").write_text("c")
+    (pear / ".lock").write_text("")
+    (pear / ".lock").chmod(0o600)
+    opt = prefix / "opt" / "php@8.4"
+    opt.parent.mkdir(parents=True)
+    opt.symlink_to(keg)
+    (keg / "lib/php/20240924").mkdir(parents=True)
+    (keg / "lib/php/20240924/opcache.so").touch()
+    steps = [{"type": "configure_php"}]
+
+    assert formula_unsupported(steps, ctx) == ""
+    run_steps(steps, ctx)
+
+    shared = prefix / "share" / "pear@8.4"
+    assert (keg / "pecl").readlink() == prefix / "lib/php/pecl"
+    assert (prefix / "lib/php/pecl/20240924").is_dir()
+    assert (shared / ".channels" / "pecl.php.net.reg").read_text() == "c"
+    assert stat.S_IMODE((pear / ".lock").stat().st_mode) == 0o644
+    assert (shared / "doc").is_dir()
+    assert not (prefix / "share/man").exists()  # `man_dir` isn't made
+    calls = log.read_text().splitlines()
+    assert calls[0] == f"pear config-set php_ini {prefix}/etc/php/8.4/php.ini system"
+    assert f"pear config-set php_bin {opt}/bin/php system" in calls
+    assert calls[-1] == "pear update-channels"
+    ini = prefix / "etc/php/8.4/conf.d/ext-opcache.ini"
+    line = f'zend_extension="{opt}/lib/php/20240924/opcache.so"'
+    assert ini.read_text() == f"[opcache]\n{line}\n"
+
+    ini.write_text('[opcache]\nzend_extension="/old/opcache.so"\nopcache.jit=1\n')
+    run_steps(steps, ctx)
+
+    assert ini.read_text() == f"[opcache]\n{line}\nopcache.jit=1\n"
+
+
+def test_cpython_shares_site_packages_and_installs_pip(prefix) -> None:
+    """Test that `bootstrap_cpython` links site-packages and installs pip's wheels."""
+    log = prefix.parent / "log"
+    ctx = _ctx(prefix, "python@3.11", "3.11.18")
+    keg = ctx.roots["prefix"]
+    lib = (
+        keg / "Frameworks/Python.framework/Versions/3.11/lib/python3.11"
+        if sys.platform == "darwin"
+        else keg / "lib/python3.11"
+    )
+    (lib / "site-packages").mkdir(parents=True)
+    bundled = lib / "ensurepip/_bundled"
+    bundled.mkdir(parents=True)
+    (bundled / "setuptools-65.5.0-py3-none-any.whl").touch()
+    (bundled / "pip-24.0-py3-none-any.whl").touch()
+    (keg / "libexec").mkdir()
+    (keg / "libexec/wheel-0.45.1-py3-none-any.whl").touch()
+    venv = lib / "venv/scripts/common/activate"
+    venv.parent.mkdir(parents=True)
+    venv.write_text("")
+    venv.chmod(0o444)
+    site = prefix / "lib/python3.11/site-packages"
+    (site / "pip-23.0.dist-info").mkdir(parents=True)
+    (site / "keep.py").touch()
+    pip_bins = "pip pip3 pip3.11 wheel"
+    _script(
+        keg / "bin/python3.11",
+        f'echo "$*" >> {log}\n'
+        f'[ "$2" = pip ] && mkdir -p {site}/bin && (cd {site}/bin && touch {pip_bins})\n'
+        "true",
+    )
+    steps = [{"type": "bootstrap_cpython"}]
+
+    assert formula_unsupported(steps, ctx) == ""
+    run_steps(steps, ctx)
+
+    assert (lib / "site-packages").resolve() == site.resolve()
+    assert not (lib / "site-packages").readlink().is_absolute()
+    assert sorted(p.name for p in site.iterdir()) == ["keep.py"]
+    calls = log.read_text().splitlines()
+    assert calls[0] == "-Im ensurepip"
+    assert calls[1].endswith(
+        f"--target={site} {bundled}/setuptools-65.5.0-py3-none-any.whl"
+        f" {bundled}/pip-24.0-py3-none-any.whl {keg}/libexec/wheel-0.45.1-py3-none-any.whl"
+    )
+    bins = sorted(p.name for p in (keg / "bin").iterdir())
+    assert bins == ["pip3.11", "python3.11", "wheel3.11"]
+    assert (keg / "libexec/bin/pip").readlink() == Path("../../bin/pip3.11")
+    assert (keg / "libexec/bin/wheel3").readlink() == Path("../../bin/wheel3.11")
+    assert (prefix / "bin/pip3.11").resolve() == (keg / "bin/pip3.11").resolve()
+    assert venv.stat().st_mode & stat.S_IWUSR
+
+
+def test_written_files_get_a_readable_mode(prefix) -> None:
+    """Test that a written file gets the umask's mode, or keeps the one it had."""
+    ctx = _ctx(prefix, "foo", "1.0")
+    old = prefix / "etc" / "old"
+    old.parent.mkdir()
+    old.write_text("old")
+    old.chmod(0o640)
+    umask = os.umask(0o022)
+    try:
+        run_steps(
+            [
+                {
+                    "type": "write",
+                    "path": {"base": "etc", "path": name},
+                    "content": "new",
+                    "overwrite": True,
+                }
+                for name in ("old", "new")
+            ],
+            ctx,
+        )
+
+    finally:
+        os.umask(umask)
+
+    assert old.read_text() == "new"
+    assert stat.S_IMODE(old.stat().st_mode) == 0o640
+    assert stat.S_IMODE((prefix / "etc" / "new").stat().st_mode) == 0o644
+    assert sorted(p.name for p in old.parent.iterdir()) == ["new", "old"]
+
+
+@pytest.mark.parametrize("kind", ["link_dir", "configure_php", "bootstrap_cpython"])
+def test_a_cask_does_not_take_a_formula_only_step(kind) -> None:
+    """Test that a cask using a formula's step type goes to brew.
+
+    Args:
+        kind: The step type.
+    """
+    artifacts = [{"postflight_steps": [{"steps": [{"type": kind}]}]}]
+
+    assert unsupported(artifacts) == f"`postflight_steps` step `{kind}`"
 
 
 @pytest.mark.parametrize(

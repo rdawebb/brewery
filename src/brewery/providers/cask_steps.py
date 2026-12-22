@@ -18,12 +18,15 @@ import glob
 import gzip
 import hashlib
 import os
+import platform
 import re
 import shutil
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -31,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from brewery.core.errors import CellarError, RelocationError
+from brewery.core.host import current_platform
 from brewery.core.logging import BreweryLogger, get_logger
 from brewery.core.sudo import run_sudo
 from brewery.core.version import version_parts
@@ -116,6 +120,12 @@ _KEYS: Mapping[str, frozenset[str]] = {
         }
     ),
     "warn": frozenset({"message"}),
+    "delete_keychain_certificate": frozenset({"name", "matching_certificate"}),
+}
+
+# A formula's own step types, on top of `_KEYS`; a cask's steps don't take them
+_FORMULA_KEYS: Mapping[str, frozenset[str]] = {
+    **_KEYS,
     "link_dir": frozenset({"source", "target"}),
     "link_children": frozenset({"source", "target", "prefix", "suffix"}),
     "install_gzipped_executable": frozenset({"source", "target"}),
@@ -126,7 +136,11 @@ _KEYS: Mapping[str, frozenset[str]] = {
     "update_desktop_database": frozenset({"path"}),
     "gdk_pixbuf_query_loaders": frozenset(),
     "init_data_dir": frozenset({"path", "using", "locale"}),
-    "delete_keychain_certificate": frozenset({"name", "matching_certificate"}),
+    "configure_clang_system": frozenset(),
+    "configure_php": frozenset(),
+    "bootstrap_cpython": frozenset(),
+    # A no-op on macOS
+    **({"configure_gcc_runtime": frozenset()} if sys.platform == "darwin" else {}),
 }
 
 # Path spec bases: `Context.roots`' keys (the dirs are `DEFAULT_DIRS`'), and the
@@ -431,7 +445,7 @@ def formula_unsupported(steps: Any, ctx: Context) -> str:
         if needs_sudo(step) or step.get("sudo"):
             return f"`{step.get('type')}` step's `sudo`"
 
-        if reason := _step_reason(step, bases, ctx.values.keys()):
+        if reason := _step_reason(step, bases, ctx.values.keys(), _FORMULA_KEYS):
             return reason
 
     return ""
@@ -524,6 +538,7 @@ def _step_reason(
     step: Mapping[str, Any],
     bases: Iterable[str] = _BASES,
     tokens: Iterable[str] = _TOKENS,
+    keys: Mapping[str, frozenset[str]] = _KEYS,
 ) -> str:
     """Why one step goes to brew.
 
@@ -531,15 +546,16 @@ def _step_reason(
         step: The step.
         bases: The path spec bases its context resolves.
         tokens: The `{{…}}` tokens its context fills in.
+        keys: The step types known, and the keys each takes.
 
     Returns:
         The reason, or an empty string.
     """
     kind = str(step.get("type"))
-    if kind not in _KEYS:
+    if kind not in keys:
         return f"step `{kind}`"
 
-    if extra := sorted(step.keys() - _KEYS[kind] - {"type", "guards"}):
+    if extra := sorted(step.keys() - keys[kind] - {"type", "guards"}):
         return f"`{kind}` step's `{extra[0]}`"
 
     # Ruby's `\1` backreferences, which a literal replacement would write out
@@ -769,9 +785,27 @@ def _write(step: Mapping[str, Any], ctx: Context) -> None:
         return
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    with os.fdopen(fd, "w") as f:
-        f.write(_expand(step["content"], ctx))
+    _atomic_write(path, _expand(step["content"], ctx))
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Write a file through a temp file beside it, renamed over it.
+
+    An existing file keeps its mode; a new one gets the umask's.
+
+    Args:
+        path: The file; its dir must exist.
+        text: What to write.
+    """
+    # Unique per (process, thread)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.unlink(missing_ok=True)  # Stale stage from a crashed peer
+
+    with tmp.open("x") as f:
+        f.write(text)
+
+    if path.exists():
+        shutil.copymode(path, tmp)
 
     os.replace(tmp, path)
 
@@ -1345,16 +1379,233 @@ def _init_data_dir(step: Mapping[str, Any], ctx: Context) -> None:
     )
 
 
-def _run_tool(exe: Path, args: list[Any], ctx: Context) -> None:
+def _run_tool(exe: Path, args: list[Any], ctx: Context) -> str:
     """Run a formula's tool in the hook's environment.
 
     Args:
         exe: The tool.
         args: Its args.
         ctx: The context.
+
+    Returns:
+        Its stdout.
     """
     spec = {"executable": str(exe), "args": args}
-    run_script(spec, Path("/"), ctx.prefix, cwd=ctx.cwd, env=ctx.env)
+    out = run_script(spec, Path("/"), ctx.prefix, cwd=ctx.cwd, env=ctx.env)
+
+    return out.decode(errors="replace")
+
+
+def _install_symlink(dir_: Path, src: Path | str, name: str = "") -> None:
+    """Links `src` into `dir_`, relative between real paths.
+
+    Args:
+        dir_: The dir the link goes in, made if missing.
+        src: What it points at; a relative one is relative to `dir_`.
+        name: The link's name, if not `src`'s.
+    """
+    dir_.mkdir(parents=True, exist_ok=True)
+    real = Path(os.path.realpath(dir_))
+    target = real / src
+    if target.parent.exists():
+        target = Path(os.path.realpath(target.parent), target.name)
+
+    make_relative_symlink(real / (name or target.name), target)
+
+
+def _rm(*patterns: Path) -> None:
+    """Remove whatever the glob patterns match, dirs included.
+
+    Args:
+        patterns: The patterns; only their last part may be a glob.
+    """
+    for p in patterns:
+        for match in glob.glob(f"{glob.escape(str(p.parent))}/{p.name}"):
+            if os.path.isdir(match) and not os.path.islink(match):
+                shutil.rmtree(match)
+
+            else:
+                os.unlink(match)
+
+
+def _configure_clang_system(step: Mapping[str, Any], ctx: Context) -> None:
+    """Run a `configure_clang_system` step: point clang at the CLT's SDK by default.
+
+    Writes `etc/clang/<arch>-apple-<system>.cfg` for each arch and system name.
+
+    Args:
+        step: The step.
+        ctx: The context.
+    """
+    host = current_platform()
+    if host is None or host.os != "macos":
+        return
+
+    kernel = os.uname().release.split(".")[0]
+    macos = str(host.macos_major)
+    sdk = f"/Library/Developer/CommandLineTools/SDKs/MacOSX{macos}.sdk"
+    config = ctx.roots["etc"] / "clang"
+    names = [
+        config / f"{arch}-apple-{system}.cfg"
+        for arch in dict.fromkeys(("arm64", "x86_64", "aarch64", platform.machine()))
+        for system in (f"darwin{kernel}", f"macosx{macos}")
+    ]
+
+    if all(n.exists() for n in names):
+        return
+
+    config.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        _atomic_write(name, f"-isysroot {sdk}\n")
+
+
+def _configure_php(step: Mapping[str, Any], ctx: Context) -> None:
+    """Run a `configure_php` step: set PEAR up in the prefix, and the PECL dir.
+
+    Args:
+        step: The step.
+        ctx: The context.
+    """
+    roots, hp, vmm = ctx.roots, ctx.prefix, ctx.values["version.major_minor"]
+    bin_, opt = roots["bin"], roots["opt_prefix"]
+    pear_prefix = roots["pkgshare"] / "pear"
+
+    channels = [
+        c for c in (pear_prefix / ".channels", pear_prefix / ".channels/.alias")
+    ]
+    files = [pear_prefix / f for f in (".depdblock", ".filemap", ".depdb", ".lock")]
+
+    for d in filter(Path.is_dir, channels):
+        d.chmod(0o755)
+        files += d.iterdir()
+
+    for f in filter(Path.is_file, files):
+        f.chmod(0o644)
+
+    pecl = hp / "lib/php/pecl"
+    pecl.mkdir(parents=True, exist_ok=True)
+    keg_pecl = roots["prefix"] / "pecl"
+
+    if keg_pecl.is_symlink():
+        keg_pecl.unlink()
+
+    if not keg_pecl.exists():
+        keg_pecl.symlink_to(pecl)
+
+    ext = Path(_run_tool(bin_ / "php-config", ["--extension-dir"], ctx).strip()).name
+    (pecl / ext).mkdir(exist_ok=True)
+
+    pear = (
+        hp
+        / "share"
+        / ("pear" if ctx.values["formula_name"] == "php" else f"pear@{vmm}")
+    )
+    shutil.copytree(pear_prefix, pear, symlinks=True, dirs_exist_ok=True)
+    etc_php = roots["etc"] / "php" / vmm
+    settings = {
+        "php_ini": etc_php / "php.ini",
+        "php_dir": pear,
+        "doc_dir": pear / "doc",
+        "ext_dir": pecl / ext,
+        "bin_dir": opt / "bin",
+        "data_dir": pear / "data",
+        "cfg_dir": pear / "cfg",
+        "www_dir": pear / "htdocs",
+        "man_dir": hp / "share/man",
+        "test_dir": pear / "test",
+        "php_bin": opt / "bin/php",
+    }
+    for key, value in settings.items():
+        if key.endswith("_dir") and key not in ("bin_dir", "man_dir"):
+            value.mkdir(parents=True, exist_ok=True)
+
+        _run_tool(bin_ / "pear", ["config-set", key, value, "system"], ctx)
+
+    _run_tool(bin_ / "pear", ["update-channels"], ctx)
+
+    conf_d = etc_php / "conf.d"
+    conf_d.mkdir(parents=True, exist_ok=True)
+    opcache = opt / "lib/php" / ext / "opcache.so"
+    if not opcache.exists():  # Built into PHP from 8.5
+        return
+
+    line = f'zend_extension="{opcache}"'
+    ini = conf_d / "ext-opcache.ini"
+    if not ini.exists():
+        _atomic_write(ini, f"[opcache]\n{line}\n")
+        return
+
+    text, n = re.subn(
+        r"^\s*zend_extension\s*=.*$",
+        lambda _: line,
+        ini.read_text(),
+        flags=re.MULTILINE,
+    )
+    if not n:
+        raise ValueError(f"no zend_extension line in {ini}")
+
+    _atomic_write(ini, text)
+
+
+def _bootstrap_cpython(step: Mapping[str, Any], ctx: Context) -> None:
+    """Run a `bootstrap_cpython` step: share the prefix's site-packages, install pip.
+
+    Args:
+        step: The step.
+        ctx: The context.
+    """
+    roots, hp, vmm = ctx.roots, ctx.prefix, ctx.values["version.major_minor"]
+    bin_, libexec = roots["bin"], roots["libexec"]
+    site = hp / f"lib/python{vmm}/site-packages"
+    lib = (
+        roots["frameworks"] / f"Python.framework/Versions/{vmm}/lib/python{vmm}"
+        if sys.platform == "darwin"
+        else roots["lib"] / f"python{vmm}"
+    )
+
+    site.mkdir(parents=True, exist_ok=True)
+    _rm(lib / "site-packages", site / "sitecustomize.py[co]")
+    _install_symlink(lib, site)
+
+    for package in ("setuptools", "distribute", "pip", "wheel"):
+        _rm(site / f"{package}[-_.][0-9]*", site / package)
+
+    python = bin_ / f"python{vmm}"
+    _run_tool(python, ["-Im", "ensurepip"], ctx)
+    wheels = []
+
+    for pattern in (
+        lib / "ensurepip/_bundled/setuptools-*-py3-none-any.whl",
+        lib / "ensurepip/_bundled/pip-*-py3-none-any.whl",
+        libexec / "wheel-*-py3-none-any.whl",
+    ):
+        matches = list(pattern.parent.glob(pattern.name))
+        if len(matches) != 1:
+            raise ValueError(
+                f"CPython bootstrap wheel must match exactly one path: {pattern}"
+            )
+        wheels += matches
+
+    pip = ["-Im", "pip", "install", "-v", "--no-deps", "--no-index", "--upgrade"]
+    _run_tool(python, [*pip, "--isolated", f"--target={site}", *wheels], ctx)
+
+    for script in (site / "bin").iterdir():
+        script.replace(bin_ / script.name)
+
+    (site / "bin").rmdir()
+    _rm(bin_ / "pip", bin_ / "pip3")
+    (bin_ / "wheel").replace(bin_ / f"wheel{vmm}")
+
+    for short in ("pip", "pip3", "wheel", "wheel3"):
+        long = bin_ / f"{short.rstrip('3')}{vmm}"
+        _install_symlink(libexec / "bin", Path(os.path.realpath(long)), short)
+
+    for long in (f"wheel{vmm}", f"pip{vmm}"):
+        _install_symlink(hp / "bin", bin_ / long)
+
+    for f in (lib / "venv/scripts").rglob("*"):
+        if f.is_file():
+            f.chmod(f.stat().st_mode | stat.S_IWUSR)
 
 
 def _delete_keychain_certificate(step: Mapping[str, Any], ctx: Context) -> None:
@@ -1417,5 +1668,9 @@ _RUNNERS: Mapping[str, Callable[[Mapping[str, Any], Context], None]] = {
     "change_dylib_id": _change_dylib_id,
     **dict.fromkeys(_REBUILDS, _rebuild),
     "init_data_dir": _init_data_dir,
+    "configure_clang_system": _configure_clang_system,
+    "configure_php": _configure_php,
+    "bootstrap_cpython": _bootstrap_cpython,
+    "configure_gcc_runtime": lambda step, ctx: None,  # Linux-only work
     "delete_keychain_certificate": _delete_keychain_certificate,
 }
