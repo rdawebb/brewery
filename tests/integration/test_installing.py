@@ -921,13 +921,19 @@ class TestInstallCasks:
                     url="https://example.org/foo.zip",
                     artifacts=msgspec.json.encode([{"pkg": ["Foo.pkg"]}]),
                     disabled=1,
+                    disable_reason="requires a login to download",
                 )
             ]
         )
 
         _, failures = await install_packages(repo, ["foo"], kind=PackageKind.CASK)
 
-        assert failures == [("foo", "is disabled by Homebrew")]
+        assert failures == [
+            (
+                "foo",
+                "is disabled by Homebrew because it requires a login to download",
+            )
+        ]
         assert _provider_calls(mock_brew, "install") == []
         assert not (mock_env.caskroom / "foo").exists()
 

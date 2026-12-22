@@ -269,6 +269,8 @@ class TestUpgrade:
                     "bottle_rebuild": 0,
                     "deprecated": 0,
                     "disabled": 0,
+                    "disable_reason": None,
+                    "replacement": None,
                 }
             ],
             [],

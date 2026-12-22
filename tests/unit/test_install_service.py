@@ -83,6 +83,8 @@ def _repo(
             language_variations=None,
             artifacts=[],
             disabled=t in disabled,
+            disable_reason="discontinued",
+            replacement="--cask new",
         )
         for t, d in (casks or {}).items()
     }
@@ -91,7 +93,9 @@ def _repo(
             resolve_alias=lambda n: n,
             runtime_deps=lambda n: catalog_deps.get(n, []),
             get_cask=rows.get,
-            get_formula=lambda n: SimpleNamespace(disabled=n in disabled),
+            get_formula=lambda n: SimpleNamespace(
+                disabled=n in disabled, disable_reason="unmaintained", replacement=None
+            ),
         ),
         cache_mgr=SimpleNamespace(
             installed_packages=lambda kind=None: [
@@ -176,10 +180,11 @@ def test_a_disabled_cask_pours_nothing() -> None:
 
     needs, (_, _, refused) = cask_formulae(repo, ["old", "app"])
     assert needs == {"old": [], "app": []}
-    assert refused == {
-        "old": "is disabled by Homebrew",
-        "app": "depends on cask old, which is disabled by Homebrew",
-    }
+    why = (
+        "is disabled by Homebrew because it is discontinued upstream"
+        " - to replace it: brewery install --cask new"
+    )
+    assert refused == {"old": why, "app": f"depends on cask old, which {why}"}
 
 
 def test_a_native_cask_below_one_failing_a_host_requirement_still_pours() -> None:
@@ -254,10 +259,8 @@ async def test_a_disabled_formula_is_refused_before_anything_moves(
         repo, ["old", "app"], kind=PackageKind.FORMULA
     )
     assert installed == []
-    assert failures == [
-        ("old", "disabled by Homebrew - can't be installed"),
-        ("app", "needs old, disabled by Homebrew"),
-    ]
+    why = "disabled by Homebrew because it is not maintained upstream"
+    assert failures == [("old", why), ("app", f"needs old, {why}")]
 
 
 async def test_an_installed_disabled_formula_holds_nothing_back(
@@ -289,7 +292,8 @@ async def test_an_installed_disabled_formula_holds_nothing_back(
     )
     assert [p.name for p in done] == ["new"]
     assert failures == []
-    assert caveats == [("old", "disabled by Homebrew - not upgraded")]
+    why = "disabled by Homebrew because it is not maintained upstream"
+    assert caveats == [("old", f"not upgraded - {why}")]
 
 
 async def test_casks_reuse_the_plan_unless_a_pin_holds_one_back(

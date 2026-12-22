@@ -2,8 +2,28 @@
 
 from __future__ import annotations
 
+from brewery.core.catalog import CaskRow, FormulaRow
 from brewery.core.models import Notes, Package, PackageKind
 from brewery.core.repo import Repository
+
+# brew's wording for its reason keys, after "because it"; any other reason is text
+_REASONS = {
+    "checksum_mismatch": "has a source file that changed since it was first released",
+    "deprecated_upstream": "is deprecated upstream",
+    "discontinued": "is discontinued upstream",
+    "does_not_build": "does not build",
+    "fails_gatekeeper_check": "does not pass the macOS Gatekeeper check",
+    "moved_to_mas": "is now exclusively distributed on the Mac App Store",
+    "no_license": "has no license",
+    "no_longer_available": "is no longer available upstream",
+    "no_longer_meets_criteria": "no longer meets the criteria for acceptable casks",
+    "repo_archived": "has an archived upstream repository",
+    "repo_removed": "has a removed upstream repository",
+    "unmaintained": "is not maintained upstream",
+    "unreachable": "is no longer reliably reachable upstream",
+    "unsupported": "is not supported upstream",
+    "versioned_formula": "is a versioned formula",
+}
 
 
 def installed_formulae(
@@ -34,27 +54,27 @@ def installed_formulae(
     return found, failures
 
 
-def is_disabled(
-    repo: Repository, name: str, kind: PackageKind = PackageKind.FORMULA
-) -> bool:
-    """Whether Homebrew has disabled a formula or cask.
+def disabled_note(row: FormulaRow | CaskRow | None) -> str:
+    """Why Homebrew has disabled a formula or cask, and what to install instead.
 
     Args:
-        repo: The data facade, for the catalog.
-        name: The canonical formula name, or cask token.
-        kind: Which of the two it is.
+        row: Its catalog row, or None when unknown, which is left for brew to judge.
 
     Returns:
-        True if it's disabled; unknown is left for brew to judge.
+        The note, or an empty string if it isn't disabled.
     """
-    catalog = repo.catalog
-    row = (
-        catalog.get_cask(name)
-        if kind == PackageKind.CASK
-        else catalog.get_formula(name)
-    )
+    if row is None or not row.disabled:
+        return ""
 
-    return row is not None and row.disabled
+    note = "disabled by Homebrew"
+
+    if row.disable_reason:
+        note += f" because it {_REASONS.get(row.disable_reason, row.disable_reason)}"
+
+    if row.replacement:
+        note += f" - to replace it: brewery install {row.replacement}"
+
+    return note
 
 
 def drop_disabled(
@@ -70,12 +90,19 @@ def drop_disabled(
         Tuple of (the rest, a (name, reason) note per disabled package).
     """
     kept: list[Package] = []
-    disabled: list[str] = []
+    notes: Notes = []
+
     for p in targets:
-        if is_disabled(repo, p.name, p.kind):
-            disabled.append(p.name)
+        row = (
+            repo.catalog.get_cask(p.name)
+            if p.kind == PackageKind.CASK
+            else repo.catalog.get_formula(p.name)
+        )
+
+        if note := disabled_note(row):
+            notes.append((p.name, f"not upgraded - {note}"))
 
         else:
             kept.append(p)
 
-    return kept, [(n, "disabled by Homebrew - not upgraded") for n in sorted(disabled)]
+    return kept, sorted(notes)

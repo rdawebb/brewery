@@ -675,3 +675,33 @@ class TestLoadRepoBottles:
     def test_entry_missing_a_pour_field_is_skipped(self, obj) -> None:
         """Test that an entry the pour couldn't use yields no row."""
         assert _parse_repo_bottle(name="x", obj=obj) is None
+
+
+@pytest.mark.parametrize(
+    ("formula", "cask", "want"),
+    [
+        (None, None, None),
+        ("mise", None, "mise"),
+        (None, "affinity", "--cask affinity"),
+        ("both", "both", "both"),
+    ],
+)
+def test_disable_reason_and_replacement(formula, cask, want) -> None:
+    """Test that a disabled package keeps its reason, and its replacement's install args.
+
+    Args:
+        formula: The replacement formula.
+        cask: The replacement cask.
+        want: The args stored.
+    """
+    disabled = {
+        "disabled": True,
+        "disable_reason": "unmaintained",
+        "disable_replacement_formula": formula,
+        "disable_replacement_cask": cask,
+    }
+    parsed = _parse_formula({"name": "old", **disabled}, platform=None)
+    assert parsed is not None
+
+    for row in (parsed[0], _parse_cask({"token": "old", **disabled})):
+        assert (row["disable_reason"], row["replacement"]) == ("unmaintained", want)

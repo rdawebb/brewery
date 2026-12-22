@@ -39,6 +39,8 @@ def formula_dict(name: str, **overrides: Any) -> dict[str, Any]:
         "bottle_rebuild": 0,
         "deprecated": 0,
         "disabled": 0,
+        "disable_reason": None,
+        "replacement": None,
     }
     base.update(overrides)
 
@@ -72,6 +74,8 @@ def cask_dict(token: str, **overrides: Any) -> dict[str, Any]:
         "language_variations": None,
         "deprecated": 0,
         "disabled": 0,
+        "disable_reason": None,
+        "replacement": None,
     }
     base.update(overrides)
 

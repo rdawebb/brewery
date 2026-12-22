@@ -16,7 +16,7 @@ from brewery.providers import brew
 from brewery.providers.base import PackageBackend
 from brewery.providers.pipeline import asks_to_build, run_install, source_builds
 from brewery.services.cask import cask_formulae, install_casks
-from brewery.services.resolve import drop_disabled, is_disabled
+from brewery.services.resolve import disabled_note, drop_disabled
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -82,14 +82,15 @@ def _dep_upgrades(
             include_roots=False,
         )
 
-        disabled = sorted(
-            n for n in {*new, *deps} if n not in by_name and is_disabled(repo, n)
-        )
+        disabled = {
+            n: note
+            for n in sorted({*new, *deps} - by_name.keys())
+            if (note := disabled_note(repo.catalog.get_formula(n)))
+        }
+
         if disabled:
-            reason = (
-                "disabled by Homebrew - can't be installed"
-                if repo.catalog.resolve_alias(name) in disabled
-                else f"needs {', '.join(disabled)}, disabled by Homebrew"
+            reason = disabled.get(repo.catalog.resolve_alias(name)) or "; ".join(
+                f"needs {n}, {note}" for n, note in disabled.items()
             )
             held.append((name, reason))
             continue

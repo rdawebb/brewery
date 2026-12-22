@@ -391,6 +391,8 @@ def _parse_formula(
         "bottle_rebuild": bottle_stable.get("rebuild", 0),
         "deprecated": bool(obj.get("deprecated", False)),
         "disabled": bool(obj.get("disabled", False)),
+        "disable_reason": obj.get("disable_reason"),
+        "replacement": _replacement(obj),
     }
 
     dep_names: list[str] = list(obj.get("dependencies") or [])
@@ -506,7 +508,27 @@ def _parse_cask(obj: dict[str, Any], tag: str | None = None) -> dict[str, Any]:
         "language_variations": _json_text(obj.get("language_variations")),
         "deprecated": bool(obj.get("deprecated", False)),
         "disabled": bool(obj.get("disabled", False)),
+        "disable_reason": obj.get("disable_reason"),
+        "replacement": _replacement(obj),
     }
+
+
+def _replacement(obj: dict[str, Any]) -> str | None:
+    """What Homebrew suggests in place of a disabled formula or cask.
+
+    Args:
+        obj: The formula or cask object.
+
+    Returns:
+        The `brewery install` args for it, or None if it suggests nothing.
+    """
+    formula = obj.get("disable_replacement_formula")
+    cask = obj.get("disable_replacement_cask")
+
+    if formula:  # `brewery install` tries a bare name as a formula first
+        return formula
+
+    return f"--cask {cask}" if cask else None
 
 
 def _json_text(value: Any) -> str | None:

@@ -54,6 +54,7 @@ from brewery.providers.caskroom import (
 from brewery.providers.downloader import NO_CHECK, BottleRef, Downloader
 from brewery.providers.orchestrator import NULL_PROGRESS, Outcome, ProgressPort
 from brewery.providers.pipeline import PIPELINE_TIMEOUT, run_install
+from brewery.services.resolve import disabled_note
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
@@ -386,8 +387,8 @@ def _plan(
     unmet: dict[str, str] = {}
 
     for t in order:  # Dependencies first, so theirs are already in
-        if rows[t].disabled:
-            unmet[t] = "is disabled by Homebrew"
+        if note := disabled_note(rows[t]):
+            unmet[t] = f"is {note}"
 
         elif reason := unmet_requirement(rows[t], plat):
             unmet[t] = reason

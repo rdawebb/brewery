@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from _rows import cask_row, formula_row
 
 from brewery.core.models import Dependency, Package, PackageKind, PackageStatus
 from brewery.services import upgrade
@@ -98,12 +99,12 @@ def test_a_disabled_formula_is_not_upgraded() -> None:
     repo = SimpleNamespace(
         catalog=SimpleNamespace(
             resolve_alias=lambda n: n,
-            get_formula=lambda n: SimpleNamespace(disabled=n == "old"),
+            get_formula=lambda n: formula_row(n, disabled=n == "old"),
         ),
         cache_mgr=SimpleNamespace(installed_packages=lambda: [z3, old]),
         get_outdated=lambda greedy: [z3, old],
     )
-    note = [("old", "disabled by Homebrew - not upgraded")]
+    note = [("old", "not upgraded - disabled by Homebrew")]
 
     assert select_upgrade(repo, ["old"]) == ([], [], [], note)  # ty: ignore[invalid-argument-type]
     assert select_upgrade(repo, ["z3"]) == ([z3], [], note, [])  # ty: ignore[invalid-argument-type]
@@ -122,13 +123,13 @@ def test_a_disabled_cask_is_not_upgraded() -> None:
     repo = SimpleNamespace(
         catalog=SimpleNamespace(
             resolve_alias=lambda n: n,
-            get_cask=lambda n: SimpleNamespace(disabled=True),
-            get_formula=lambda n: SimpleNamespace(disabled=False),
+            get_cask=lambda n: cask_row(n, disabled=True),
+            get_formula=lambda n: formula_row(n),
         ),
         cache_mgr=SimpleNamespace(installed_packages=lambda: outdated),
         get_outdated=lambda greedy: outdated,
     )
-    note = [("app", "disabled by Homebrew - not upgraded")]
+    note = [("app", "not upgraded - disabled by Homebrew")]
 
     assert select_upgrade(repo, ["app"]) == ([], [], [], note)  # ty: ignore[invalid-argument-type]
     outdated.append(formula)
