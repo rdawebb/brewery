@@ -16,6 +16,7 @@ from brewery.providers import brew
 from brewery.providers.base import PackageBackend
 from brewery.providers.pipeline import asks_to_build, run_install, source_builds
 from brewery.services.cask import cask_formulae, install_casks
+from brewery.services.resolve import drop_disabled, is_disabled
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -51,8 +52,9 @@ def _dep_upgrades(
     """The installed formulae that pouring each package's new formulae would upgrade.
 
     A new formula's bottle is built against current deps, so each outdated installed
-    dep moves with it, and so do that dep's own outdated links; any pin holds the
-    package back; a formula already installed pours nothing.
+    dep moves with it, and so do that dep's own outdated links; any pin, or new
+    formula Homebrew has disabled, holds the package back; a formula already
+    installed pours nothing.
 
     Args:
         repo: The data facade, for the catalog and installed state.
@@ -79,6 +81,18 @@ def _dep_upgrades(
             repo.catalog.resolve_alias,
             include_roots=False,
         )
+
+        disabled = sorted(
+            n for n in {*new, *deps} if n not in by_name and is_disabled(repo, n)
+        )
+        if disabled:
+            reason = (
+                "disabled by Homebrew - can't be installed"
+                if repo.catalog.resolve_alias(name) in disabled
+                else f"needs {', '.join(disabled)}, disabled by Homebrew"
+            )
+            held.append((name, reason))
+            continue
 
         stale = [
             by_name[d]
@@ -147,6 +161,7 @@ def install_extras(
     formulae = [n for n in names if n not in casks]
     needs = {n: [n] for n in formulae} | cask_formulae(repo, casks)[0]
     upgrades, held = _dep_upgrades(repo, needs)
+    upgrades, _ = drop_disabled(repo, upgrades)
 
     for name, _ in held:  # Held back, so it pours nothing
         needs.pop(name, None)
@@ -195,8 +210,8 @@ async def install_packages(
         formula: Formula backend for the per-formula brew fallback.
         cask: Cask backend, for the casks brewery can't install natively.
         progress: Optional progress sink for the native pipeline.
-        caveats: The list to add (name, text) caveats to, steps left to the user;
-            filled even when the run fails.
+        caveats: The list to add (name, text) caveats to, steps left to the user and
+            disabled formulae not upgraded; filled even when the run fails.
         build: Whether the user agreed to build from source under `prompt`, or None
             when nothing asked; declined, those formulae and their dependents fail.
         hold: Formulae not to build, as the bottle repo's bottle is on its way.
@@ -213,6 +228,8 @@ async def install_packages(
 
     cask_needs, plan = cask_formulae(repo, casks)
     upgrades, held = _dep_upgrades(repo, {n: [n] for n in formulae} | cask_needs)
+    upgrades, left_behind = drop_disabled(repo, upgrades)
+    caveats += left_behind
     blocked = {n for n, _ in held}
     names = [n for n in names if n not in blocked]
     formulae = [n for n in formulae if n not in blocked]

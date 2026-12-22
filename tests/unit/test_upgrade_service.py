@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from brewery.core.models import Dependency, Package, PackageKind, PackageStatus
 from brewery.services import upgrade
-from brewery.services.upgrade import _with_outdated_links, upgrade_builds
+from brewery.services.upgrade import (
+    _with_outdated_links,
+    select_upgrade,
+    upgrade_builds,
+)
 
 OUTDATED = PackageStatus.OUTDATED
 
@@ -79,6 +85,30 @@ def test_target_linked_to_a_pin_is_held_back() -> None:
     targets, held = _with_outdated_links(installed, [rust])
     assert targets == []
     assert [name for name, _ in held] == ["rust"]
+
+
+def test_a_disabled_formula_is_not_upgraded() -> None:
+    """Test that a disabled formula stays behind, without holding back its links.
+
+    old is disabled and needs z3, both outdated: naming old moves nothing and fails;
+    naming z3, or upgrading everything, moves z3 alone, with an advisory for old.
+    """
+    z3 = _formula("z3", OUTDATED, used_by=("old",))
+    old = _formula("old", OUTDATED, deps=("z3",))
+    repo = SimpleNamespace(
+        catalog=SimpleNamespace(
+            resolve_alias=lambda n: n,
+            get_formula=lambda n: SimpleNamespace(disabled=n == "old"),
+        ),
+        cache_mgr=SimpleNamespace(installed_packages=lambda: [z3, old]),
+        get_outdated=lambda greedy: [z3, old],
+    )
+    note = [("old", "disabled by Homebrew - not upgraded")]
+
+    assert select_upgrade(repo, ["old"]) == ([], [], [], note)  # ty: ignore[invalid-argument-type]
+    assert select_upgrade(repo, ["z3"]) == ([z3], [], note, [])  # ty: ignore[invalid-argument-type]
+    assert select_upgrade(repo, ["z3", "old"]) == ([z3], [], [], note)  # ty: ignore[invalid-argument-type]
+    assert select_upgrade(repo) == ([z3], [], note, [])  # ty: ignore[invalid-argument-type]
 
 
 def test_build_preview_selects_nothing_off_intel(

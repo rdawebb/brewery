@@ -58,6 +58,7 @@ def _repo(
     installed: list[Package],
     casks: dict[str, dict] | None = None,
     brew: tuple[str, ...] = (),
+    disabled: tuple[str, ...] = (),
 ):
     """Helper: a repo stand-in with a catalog dep graph and an installed set.
 
@@ -66,6 +67,7 @@ def _repo(
         installed: The installed packages.
         casks: Each catalog cask's `depends_on`.
         brew: The casks with no download, which go to brew.
+        disabled: The formulae Homebrew has disabled.
 
     Returns:
         An object with the `catalog` and `cache_mgr` reads the helpers make.
@@ -88,6 +90,7 @@ def _repo(
             resolve_alias=lambda n: n,
             runtime_deps=lambda n: catalog_deps.get(n, []),
             get_cask=rows.get,
+            get_formula=lambda n: SimpleNamespace(disabled=n in disabled),
         ),
         cache_mgr=SimpleNamespace(
             installed_packages=lambda kind=None: [
@@ -209,6 +212,67 @@ def test_preview_leaves_out_what_a_pin_holds_back() -> None:
 
     llvm.status |= PackageStatus.PINNED
     assert install_extras(repo, ["app"], PackageKind.CASK) == ([], [], {})
+
+
+async def test_a_disabled_formula_is_refused_before_anything_moves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that a disabled formula, or what needs it, installs and upgrades nothing.
+
+    old is disabled and needs outdated z3 and missing lib; app needs old, so neither
+    pours, and z3 stays put.
+    """
+
+    async def no_run(*args, **kw) -> None:
+        raise AssertionError("nothing should pour")
+
+    monkeypatch.setattr(install, "run_install", no_run)
+    deps = {"old": ["z3", "lib"], "app": ["old"]}
+    repo = _repo(deps, [_formula("z3", OUTDATED)], disabled=("old",))
+    repo.cache_mgr.invalidate = lambda: None
+
+    assert install_extras(repo, ["old", "app"], PackageKind.FORMULA) == ([], [], {})
+
+    installed, failures = await install.install_packages(
+        repo, ["old", "app"], kind=PackageKind.FORMULA
+    )
+    assert installed == []
+    assert failures == [
+        ("old", "disabled by Homebrew - can't be installed"),
+        ("app", "needs old, disabled by Homebrew"),
+    ]
+
+
+async def test_an_installed_disabled_formula_holds_nothing_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that a disabled formula already installed stays behind its outdated dep.
+
+    new needs outdated z3, whose dependent old is outdated and disabled: z3 moves,
+    and old gets a caveat rather than failing the install.
+    """
+    z3 = _formula("z3", OUTDATED, used_by=("old",))
+    old = _formula("old", OUTDATED, deps=("z3",))
+    installed = [z3, old]
+    repo = _repo({"new": ["z3"]}, installed, disabled=("old",))
+    repo.cache_mgr.invalidate = lambda: None
+    assert install_extras(repo, ["new"], PackageKind.FORMULA) == ([], [z3], {})
+
+    async def fake_run(names: list[str], *, old_kegs, **kw) -> SimpleNamespace:
+        assert (names, [*old_kegs]) == (["new"], ["z3"])
+        z3_new = _formula("z3")
+        z3_new.versions = ["2.0"]
+        installed[:] = [_formula("new"), z3_new, old]
+        return SimpleNamespace(errors={})
+
+    monkeypatch.setattr(install, "run_install", fake_run)
+    caveats: list[tuple[str, str]] = []
+    done, failures = await install.install_packages(
+        repo, ["new"], kind=PackageKind.FORMULA, caveats=caveats
+    )
+    assert [p.name for p in done] == ["new"]
+    assert failures == []
+    assert caveats == [("old", "disabled by Homebrew - not upgraded")]
 
 
 async def test_casks_reuse_the_plan_unless_a_pin_holds_one_back(

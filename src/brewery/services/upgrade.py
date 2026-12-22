@@ -18,6 +18,7 @@ from brewery.providers.base import PackageBackend
 from brewery.providers.pipeline import run_upgrade
 from brewery.services.cask import upgrade_casks
 from brewery.services.install import preview_builds
+from brewery.services.resolve import drop_disabled
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -169,17 +170,26 @@ def _select_targets(
     Returns:
         Tuple of (targets, already-current packages, advisories, failures).
     """
-    # A held target is skipped in a bulk upgrade, like a pin, but fails when named
+    satisfied: list[Package] = []
     if names is None:
-        targets, advisories = _select_outdated(repo.get_outdated(greedy=greedy))
-        targets, held = _with_outdated_links(installed, targets)
+        targets, skipped = _select_outdated(repo.get_outdated(greedy=greedy))
 
-        return targets, [], advisories + held, []
+    else:
+        targets, satisfied, skipped = _select_named(repo, installed, names)
 
-    targets, satisfied, failures = _select_named(repo, installed, names)
+    # Before the links, so a disabled target moves nothing; after, as a link may be one
+    targets, disabled = drop_disabled(repo, targets)
     targets, held = _with_outdated_links(installed, targets)
+    targets, links = drop_disabled(repo, targets)
+    links = [note for note in links if note not in disabled]
+    held = skipped + disabled + held
 
-    return targets, satisfied, [], failures + held
+    # A held target is skipped in a bulk upgrade, like a pin, but fails when named;
+    # a disabled link wasn't named, so never fails
+    if names is None:
+        return targets, [], held + links, []
+
+    return targets, satisfied, links, held
 
 
 def _filter_kind(
