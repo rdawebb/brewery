@@ -902,6 +902,35 @@ class TestInstallCasks:
         ]
         assert _provider_calls(mock_brew, "install") == []
 
+    async def test_disabled_cask_fails_without_brew(
+        self, repo, mock_brew, mock_env, monkeypatch
+    ) -> None:
+        """Test that a cask Homebrew has disabled is neither installed nor sent to brew.
+
+        Its pkg would need sudo, but nothing asks for a password first.
+        """
+
+        async def no_prompt() -> None:
+            raise AssertionError("nothing needs sudo")
+
+        monkeypatch.setattr("brewery.services.cask.validate", no_prompt)
+        repo.catalog.write_casks(
+            [
+                cask_dict(
+                    "foo",
+                    url="https://example.org/foo.zip",
+                    artifacts=msgspec.json.encode([{"pkg": ["Foo.pkg"]}]),
+                    disabled=1,
+                )
+            ]
+        )
+
+        _, failures = await install_packages(repo, ["foo"], kind=PackageKind.CASK)
+
+        assert failures == [("foo", "is disabled by Homebrew")]
+        assert _provider_calls(mock_brew, "install") == []
+        assert not (mock_env.caskroom / "foo").exists()
+
     async def test_cask_dependency_is_installed_first(
         self, repo, mock_brew, mock_env, casks, appdir
     ) -> None:

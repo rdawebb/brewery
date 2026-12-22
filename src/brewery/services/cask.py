@@ -64,7 +64,7 @@ if TYPE_CHECKING:
 
 log: BreweryLogger = get_logger(name=__name__)
 
-# The rows of the casks an install takes, deps before dependents, and those the host fails
+# The rows of the casks an install takes, deps before dependents, and those refused
 CaskPlan = tuple[dict[str, CaskRow], list[str], dict[str, str]]
 
 # Matching native install concurrency limit
@@ -91,8 +91,8 @@ async def install_casks(
     Casks already installed are skipped. A cask's `depends_on cask` is installed
     natively first, and its `depends_on formula` through the formula pipeline; a
     cask whose native install or dependencies fail goes to brew, which then installs
-    those dependencies; a cask another process has locked, or whose macOS or arch
-    requirement this host fails, is left alone.
+    those dependencies; a cask another process has locked, that Homebrew has disabled,
+    or whose macOS or arch requirement this host fails, is left alone.
 
     The formula pipeline runs alongside the casks, in the same display: only a cask
     needing a formula itself, or through a cask it depends on, waits for it.
@@ -115,8 +115,8 @@ async def install_casks(
         hold: Formulae not to build, as the bottle repo's bottle is on its way.
 
     Returns:
-        A (token, reason) note per cask left alone because it was locked or the
-        host fails its requirements, or that brew failed to install, and per
+        A (token, reason) note per cask left alone because it was locked, disabled
+        or the host fails its requirements, or that brew failed to install, and per
         formula that didn't install.
     """
     env = env or get_brewery_env()
@@ -132,7 +132,7 @@ async def install_casks(
     notes.extend((t, unmet[t]) for t in requested if t in unmet)
     reasons = {t: unmet.get(t) or _brew_reason(rows[t], opts, plat) for t in order}
 
-    if any(needs_sudo(rows[t].artifacts) for t in order):
+    if any(needs_sudo(rows[t].artifacts) for t in order if t not in unmet):
         await validate()  # Before any display, rather than mid-way through it
 
     # Casks needing a formula, directly or through a cask dependency, wait for it
@@ -345,7 +345,7 @@ def _plan(
     opts: CaskOpts,
     plat: Platform | None,
 ) -> CaskPlan:
-    """The casks installing `tokens` takes, and those the host fails.
+    """The casks installing `tokens` takes, and those brew would refuse.
 
     Args:
         repo: The data facade, for the catalog.
@@ -356,8 +356,8 @@ def _plan(
 
     Returns:
         Tuple of (token -> localised catalog row, the tokens with dependencies before
-        their dependents, token -> the requirement it fails, itself or through a cask
-        it depends on).
+        their dependents, token -> why it's refused, itself or through a cask it
+        depends on: disabled by Homebrew, or a requirement this host fails).
     """
     rows: dict[str, CaskRow] = {}
     order: list[str] = []
@@ -386,7 +386,10 @@ def _plan(
     unmet: dict[str, str] = {}
 
     for t in order:  # Dependencies first, so theirs are already in
-        if reason := unmet_requirement(rows[t], plat):
+        if rows[t].disabled:
+            unmet[t] = "is disabled by Homebrew"
+
+        elif reason := unmet_requirement(rows[t], plat):
             unmet[t] = reason
 
         elif dep := next((d for d in _depends(rows[t], "cask") if d in unmet), None):
@@ -401,8 +404,8 @@ def cask_formulae(
     """The `depends_on formula` names each cask pours, through the casks it depends on.
 
     As `install_casks` pours them: only the native casks' formulae, so none for an
-    installed cask, one going to brew (which installs them itself), or one failing a
-    host requirement, itself or through a cask it depends on.
+    installed cask, one going to brew (which installs them itself), or one disabled or
+    failing a host requirement, itself or through a cask it depends on.
 
     Args:
         repo: The data facade, for the catalog and installed state.

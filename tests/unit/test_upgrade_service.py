@@ -111,6 +111,30 @@ def test_a_disabled_formula_is_not_upgraded() -> None:
     assert select_upgrade(repo) == ([z3], [], note, [])  # ty: ignore[invalid-argument-type]
 
 
+def test_a_disabled_cask_is_not_upgraded() -> None:
+    """Test that a disabled cask stays behind: a failure if named, else an advisory.
+
+    A formula of the same name isn't disabled, so it still upgrades.
+    """
+    cask = Package(name="app", kind=PackageKind.CASK, status=OUTDATED)
+    formula = _formula("app", OUTDATED)
+    outdated = [cask]
+    repo = SimpleNamespace(
+        catalog=SimpleNamespace(
+            resolve_alias=lambda n: n,
+            get_cask=lambda n: SimpleNamespace(disabled=True),
+            get_formula=lambda n: SimpleNamespace(disabled=False),
+        ),
+        cache_mgr=SimpleNamespace(installed_packages=lambda: outdated),
+        get_outdated=lambda greedy: outdated,
+    )
+    note = [("app", "disabled by Homebrew - not upgraded")]
+
+    assert select_upgrade(repo, ["app"]) == ([], [], [], note)  # ty: ignore[invalid-argument-type]
+    outdated.append(formula)
+    assert select_upgrade(repo) == ([formula], [], note, [])  # ty: ignore[invalid-argument-type]
+
+
 def test_build_preview_selects_nothing_off_intel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

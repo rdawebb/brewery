@@ -1,4 +1,4 @@
-"""Resolve user-supplied names to formulae, and say which Homebrew has disabled."""
+"""Resolve user-supplied names to formulae, and say what Homebrew has disabled."""
 
 from __future__ import annotations
 
@@ -34,17 +34,25 @@ def installed_formulae(
     return found, failures
 
 
-def is_disabled(repo: Repository, name: str) -> bool:
-    """Whether Homebrew has disabled a formula.
+def is_disabled(
+    repo: Repository, name: str, kind: PackageKind = PackageKind.FORMULA
+) -> bool:
+    """Whether Homebrew has disabled a formula or cask.
 
     Args:
         repo: The data facade, for the catalog.
-        name: The canonical formula name.
+        name: The canonical formula name, or cask token.
+        kind: Which of the two it is.
 
     Returns:
         True if it's disabled; unknown is left for brew to judge.
     """
-    row = repo.catalog.get_formula(name)
+    catalog = repo.catalog
+    row = (
+        catalog.get_cask(name)
+        if kind == PackageKind.CASK
+        else catalog.get_formula(name)
+    )
 
     return row is not None and row.disabled
 
@@ -52,21 +60,22 @@ def is_disabled(repo: Repository, name: str) -> bool:
 def drop_disabled(
     repo: Repository, targets: list[Package]
 ) -> tuple[list[Package], Notes]:
-    """Hold back the formulae Homebrew has disabled from an upgrade.
+    """Hold back the packages Homebrew has disabled from an upgrade.
 
     Args:
         repo: The data facade, for the catalog.
         targets: The packages bound for upgrade.
 
     Returns:
-        Tuple of (the rest, a (name, reason) note per disabled formula).
+        Tuple of (the rest, a (name, reason) note per disabled package).
     """
-    disabled = {
-        p.name
-        for p in targets
-        if p.kind == PackageKind.FORMULA and is_disabled(repo, p.name)
-    }
+    kept: list[Package] = []
+    disabled: list[str] = []
+    for p in targets:
+        if is_disabled(repo, p.name, p.kind):
+            disabled.append(p.name)
 
-    return [
-        p for p in targets if p.kind != PackageKind.FORMULA or p.name not in disabled
-    ], [(n, "disabled by Homebrew - not upgraded") for n in sorted(disabled)]
+        else:
+            kept.append(p)
+
+    return kept, [(n, "disabled by Homebrew - not upgraded") for n in sorted(disabled)]

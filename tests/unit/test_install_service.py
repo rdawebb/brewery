@@ -67,7 +67,7 @@ def _repo(
         installed: The installed packages.
         casks: Each catalog cask's `depends_on`.
         brew: The casks with no download, which go to brew.
-        disabled: The formulae Homebrew has disabled.
+        disabled: The formulae and casks Homebrew has disabled.
 
     Returns:
         An object with the `catalog` and `cache_mgr` reads the helpers make.
@@ -82,6 +82,7 @@ def _repo(
             url_specs=None,
             language_variations=None,
             artifacts=[],
+            disabled=t in disabled,
         )
         for t, d in (casks or {}).items()
     }
@@ -163,6 +164,22 @@ def test_a_cask_failing_a_host_requirement_pours_nothing() -> None:
     needs = cask_formulae(repo, ["new", "app"])[0]
     assert needs == {"new": [], "app": []}
     assert _dep_upgrades(repo, needs) == ([], [])
+
+
+def test_a_disabled_cask_pours_nothing() -> None:
+    """Test that a disabled cask, or one depending on it, is refused and pours nothing."""
+    casks = {
+        "old": {"formula": ["tool"]},
+        "app": {"cask": ["old"], "formula": ["other"]},
+    }
+    repo = _repo({}, [], casks, disabled=("old",))
+
+    needs, (_, _, refused) = cask_formulae(repo, ["old", "app"])
+    assert needs == {"old": [], "app": []}
+    assert refused == {
+        "old": "is disabled by Homebrew",
+        "app": "depends on cask old, which is disabled by Homebrew",
+    }
 
 
 def test_a_native_cask_below_one_failing_a_host_requirement_still_pours() -> None:
