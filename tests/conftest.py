@@ -336,8 +336,9 @@ def catalog(fixture_json) -> Generator[Catalog, None, None]:
             "bottle_rebuild": 0,
             "deprecated": int(f.get("deprecated", False)),
             "disabled": int(f.get("disabled", False)),
-            "disable_reason": None,
+            "status_reason": None,
             "replacement": None,
+            "disable_date": None,
         }
         for f in formula_data["formulae"]
     ]

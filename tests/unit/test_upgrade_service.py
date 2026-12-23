@@ -9,6 +9,7 @@ from _rows import cask_row, formula_row
 
 from brewery.core.models import Dependency, Package, PackageKind, PackageStatus
 from brewery.services import upgrade
+from brewery.services.resolve import deprecated_notes
 from brewery.services.upgrade import (
     _with_outdated_links,
     select_upgrade,
@@ -134,6 +135,43 @@ def test_a_disabled_cask_is_not_upgraded() -> None:
     assert select_upgrade(repo, ["app"]) == ([], [], [], note)  # ty: ignore[invalid-argument-type]
     outdated.append(formula)
     assert select_upgrade(repo) == ([formula], [], note, [])  # ty: ignore[invalid-argument-type]
+
+
+def test_deprecated_packages_are_warned_about() -> None:
+    """Test that a warning gives the reason, disable date and replacement it has.
+
+    A current, unknown or already disabled package gets none.
+    """
+    rows = {
+        "bare": formula_row("bare", deprecated=True),
+        "full": formula_row(
+            "full",
+            deprecated=True,
+            status_reason="repo_archived",
+            disable_date="2027-01-05",
+            replacement="new",
+        ),
+        "gone": formula_row("gone", deprecated=True, disabled=True),
+        "app": formula_row("app"),
+    }
+    repo = SimpleNamespace(
+        catalog=SimpleNamespace(
+            get_formula=rows.get,
+            get_cask=lambda n: cask_row(n, deprecated=True, status_reason="is old"),
+        )
+    )
+    packages = [_formula(n) for n in (*rows, "unknown")]
+    packages.append(Package(name="app", kind=PackageKind.CASK))
+
+    full = (
+        "is deprecated by Homebrew because it has an archived upstream repository,"
+        " and will be disabled on 2027-01-05 - to replace it: brewery install new"
+    )
+    assert deprecated_notes(repo, packages) == [  # ty: ignore[invalid-argument-type]
+        ("bare", "is deprecated by Homebrew"),
+        ("full", full),
+        ("app", "is deprecated by Homebrew because it is old"),
+    ]
 
 
 def test_build_preview_selects_nothing_off_intel(

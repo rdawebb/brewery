@@ -18,7 +18,7 @@ from brewery.providers.base import PackageBackend
 from brewery.providers.pipeline import run_upgrade
 from brewery.services.cask import upgrade_casks
 from brewery.services.install import preview_builds
-from brewery.services.resolve import drop_disabled
+from brewery.services.resolve import deprecated_notes, drop_disabled
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -377,8 +377,8 @@ async def upgrade_packages(
         formula: Formula backend for the per-formula brew fallback.
         cask: Cask backend for the casks brewery can't upgrade.
         progress: Optional progress sink for the native pipeline.
-        caveats: The list to add (name, text) caveats to, steps left to the user;
-            filled even when the run fails.
+        caveats: The list to add (name, text) caveats to: steps left to the user,
+            even when the run fails, and upgraded packages Homebrew has deprecated.
         build: Whether the user agreed to build from source under `prompt`, or None
             when nothing asked; declined, those formulae and their dependents fail.
         hold: Formulae not to build, as the bottle repo's bottle is on its way.
@@ -457,5 +457,6 @@ async def upgrade_packages(
         if n not in failed
     ]
     upgraded, current = _classify_outcome(touched, pre_versions, post)
+    caveats += deprecated_notes(repo, upgraded)
 
     return upgraded, current, advisories, failures + pipeline_failures

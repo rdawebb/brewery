@@ -267,10 +267,11 @@ class TestUpgrade:
                     "bottle_sha256": "d" * 64,
                     "bottle_cellar": ":any_skip_relocation",
                     "bottle_rebuild": 0,
-                    "deprecated": 0,
+                    "deprecated": 1,
                     "disabled": 0,
-                    "disable_reason": None,
+                    "status_reason": None,
                     "replacement": None,
+                    "disable_date": None,
                 }
             ],
             [],
@@ -348,9 +349,11 @@ class TestUpgrade:
         monkeypatch.setattr("brewery.providers.brew.run_brew", no_brew)
 
         repo = Repository(catalog=empty_catalog)
+        caveats: list[tuple[str, str]] = []
         upgraded, current, _advisories, failures = await upgrade_packages(
-            repo, ["wget"]
+            repo, ["wget"], caveats=caveats
         )
+        assert caveats == [("wget", "is deprecated by Homebrew")]
 
         # Version bump reported, and reported once: a keg that moved is upgraded,
         # never also up-to-date

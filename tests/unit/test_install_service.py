@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from _rows import formula_row
 
 from brewery.core.host import Platform
 from brewery.core.models import Dependency, Package, PackageKind, PackageStatus
@@ -59,6 +60,7 @@ def _repo(
     casks: dict[str, dict] | None = None,
     brew: tuple[str, ...] = (),
     disabled: tuple[str, ...] = (),
+    deprecated: tuple[str, ...] = (),
 ):
     """Helper: a repo stand-in with a catalog dep graph and an installed set.
 
@@ -68,6 +70,7 @@ def _repo(
         casks: Each catalog cask's `depends_on`.
         brew: The casks with no download, which go to brew.
         disabled: The formulae and casks Homebrew has disabled.
+        deprecated: The formulae Homebrew has deprecated.
 
     Returns:
         An object with the `catalog` and `cache_mgr` reads the helpers make.
@@ -83,8 +86,9 @@ def _repo(
             language_variations=None,
             artifacts=[],
             disabled=t in disabled,
-            disable_reason="discontinued",
+            status_reason="discontinued",
             replacement="--cask new",
+            disable_date=None,
         )
         for t, d in (casks or {}).items()
     }
@@ -93,8 +97,11 @@ def _repo(
             resolve_alias=lambda n: n,
             runtime_deps=lambda n: catalog_deps.get(n, []),
             get_cask=rows.get,
-            get_formula=lambda n: SimpleNamespace(
-                disabled=n in disabled, disable_reason="unmaintained", replacement=None
+            get_formula=lambda n: formula_row(
+                n,
+                disabled=n in disabled,
+                deprecated=n in deprecated,
+                status_reason="unmaintained",
             ),
         ),
         cache_mgr=SimpleNamespace(
@@ -269,31 +276,42 @@ async def test_an_installed_disabled_formula_holds_nothing_back(
     """Test that a disabled formula already installed stays behind its outdated dep.
 
     new needs outdated z3, whose dependent old is outdated and disabled: z3 moves,
-    and old gets a caveat rather than failing the install.
+    and old gets a caveat rather than failing the install; new, z3 and here are
+    deprecated, but here was already installed, so only the others get a warning.
     """
     z3 = _formula("z3", OUTDATED, used_by=("old",))
     old = _formula("old", OUTDATED, deps=("z3",))
-    installed = [z3, old]
-    repo = _repo({"new": ["z3"]}, installed, disabled=("old",))
+    here = _formula("here")
+    installed = [z3, old, here]
+    repo = _repo(
+        {"new": ["z3"]},
+        installed,
+        disabled=("old",),
+        deprecated=("new", "old", "z3", "here"),
+    )
     repo.cache_mgr.invalidate = lambda: None
     assert install_extras(repo, ["new"], PackageKind.FORMULA) == ([], [z3], {})
 
     async def fake_run(names: list[str], *, old_kegs, **kw) -> SimpleNamespace:
-        assert (names, [*old_kegs]) == (["new"], ["z3"])
+        assert (names, [*old_kegs]) == (["here", "new"], ["z3"])
         z3_new = _formula("z3")
         z3_new.versions = ["2.0"]
-        installed[:] = [_formula("new"), z3_new, old]
+        installed[:] = [_formula("new"), z3_new, old, here]
         return SimpleNamespace(errors={})
 
     monkeypatch.setattr(install, "run_install", fake_run)
     caveats: list[tuple[str, str]] = []
     done, failures = await install.install_packages(
-        repo, ["new"], kind=PackageKind.FORMULA, caveats=caveats
+        repo, ["here", "new"], kind=PackageKind.FORMULA, caveats=caveats
     )
-    assert [p.name for p in done] == ["new"]
+    assert [p.name for p in done] == ["here", "new"]
     assert failures == []
-    why = "disabled by Homebrew because it is not maintained upstream"
-    assert caveats == [("old", f"not upgraded - {why}")]
+    why = "by Homebrew because it is not maintained upstream"
+    assert caveats == [
+        ("old", f"not upgraded - disabled {why}"),
+        ("new", f"is deprecated {why}"),
+        ("z3", f"is deprecated {why}"),
+    ]
 
 
 async def test_casks_reuse_the_plan_unless_a_pin_holds_one_back(

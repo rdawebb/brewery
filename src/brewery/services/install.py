@@ -16,7 +16,7 @@ from brewery.providers import brew
 from brewery.providers.base import PackageBackend
 from brewery.providers.pipeline import asks_to_build, run_install, source_builds
 from brewery.services.cask import cask_formulae, install_casks
-from brewery.services.resolve import disabled_note, drop_disabled
+from brewery.services.resolve import deprecated_notes, disabled_note, drop_disabled
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -211,8 +211,9 @@ async def install_packages(
         formula: Formula backend for the per-formula brew fallback.
         cask: Cask backend, for the casks brewery can't install natively.
         progress: Optional progress sink for the native pipeline.
-        caveats: The list to add (name, text) caveats to, steps left to the user and
-            disabled formulae not upgraded; filled even when the run fails.
+        caveats: The list to add (name, text) caveats to: steps left to the user,
+            disabled formulae not upgraded, even when the run fails, and packages
+            installed or upgraded that Homebrew has deprecated.
         build: Whether the user agreed to build from source under `prompt`, or None
             when nothing asked; declined, those formulae and their dependents fail.
         hold: Formulae not to build, as the bottle repo's bottle is on its way.
@@ -226,6 +227,9 @@ async def install_packages(
     casks = _casks(repo, names, kind)
     formulae = [n for n in names if n not in casks]
     caveats = [] if caveats is None else caveats
+    before = {
+        (p.name, p.kind): p.versions[:1] for p in repo.cache_mgr.installed_packages()
+    }
 
     cask_needs, plan = cask_formulae(repo, casks)
     upgrades, held = _dep_upgrades(repo, {n: [n] for n in formulae} | cask_needs)
@@ -285,6 +289,14 @@ async def install_packages(
     } | {n: (n, PackageKind.CASK) for n in casks}
 
     installed: list[Package] = [by_key[keys[n]] for n in names if keys[n] in by_key]
+
+    # Only what this run moved: a name already installed isn't warned about again
+    ran = {*keys.values(), *((p.name, p.kind) for p in upgrades)}
+    moved = [
+        p for k, p in by_key.items() if k in ran and p.versions[:1] != before.get(k)
+    ]
+    caveats += deprecated_notes(repo, moved)
+
     failures: Notes = [
         (n, notes.get(keys[n][0], notes.get(n, "install failed or not found")))
         for n in names

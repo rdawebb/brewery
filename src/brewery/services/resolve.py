@@ -1,4 +1,4 @@
-"""Resolve user-supplied names to formulae, and say what Homebrew has disabled."""
+"""Resolve names to formulae, and say what Homebrew has disabled or deprecated."""
 
 from __future__ import annotations
 
@@ -63,18 +63,64 @@ def disabled_note(row: FormulaRow | CaskRow | None) -> str:
     Returns:
         The note, or an empty string if it isn't disabled.
     """
-    if row is None or not row.disabled:
-        return ""
+    return _status_note(row, "disabled") if row and row.disabled else ""
 
-    note = "disabled by Homebrew"
 
-    if row.disable_reason:
-        note += f" because it {_REASONS.get(row.disable_reason, row.disable_reason)}"
+def deprecated_notes(repo: Repository, packages: list[Package]) -> Notes:
+    """Warn about the packages Homebrew has deprecated, and will later disable.
+
+    Args:
+        repo: The data facade, for the catalog.
+        packages: The packages just installed or upgraded.
+
+    Returns:
+        A (name, warning) note per deprecated package.
+    """
+    return [
+        (p.name, f"is {_status_note(row, 'deprecated')}")
+        for p in packages
+        if (row := _row(repo, p)) and row.deprecated and not row.disabled
+    ]
+
+
+def _status_note(row: FormulaRow | CaskRow, status: str) -> str:
+    """Describe a disabled or deprecated package's status.
+
+    Args:
+        row: Its catalog row.
+        status: Which of the two it is, as a word.
+
+    Returns:
+        The status, with any reason, coming disable date and replacement.
+    """
+    note = f"{status} by Homebrew"
+
+    if row.status_reason:
+        note += f" because it {_REASONS.get(row.status_reason, row.status_reason)}"
+
+    if row.disable_date and not row.disabled:
+        note += f", and will be disabled on {row.disable_date}"
 
     if row.replacement:
         note += f" - to replace it: brewery install {row.replacement}"
 
     return note
+
+
+def _row(repo: Repository, package: Package) -> FormulaRow | CaskRow | None:
+    """A package's catalog row, by its kind.
+
+    Args:
+        repo: The data facade, for the catalog.
+        package: The package.
+
+    Returns:
+        The row, or None when unknown.
+    """
+    if package.kind == PackageKind.CASK:
+        return repo.catalog.get_cask(package.name)
+
+    return repo.catalog.get_formula(package.name)
 
 
 def drop_disabled(
@@ -93,13 +139,7 @@ def drop_disabled(
     notes: Notes = []
 
     for p in targets:
-        row = (
-            repo.catalog.get_cask(p.name)
-            if p.kind == PackageKind.CASK
-            else repo.catalog.get_formula(p.name)
-        )
-
-        if note := disabled_note(row):
+        if note := disabled_note(_row(repo, p)):
             notes.append((p.name, f"not upgraded - {note}"))
 
         else:

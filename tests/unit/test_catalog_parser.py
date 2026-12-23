@@ -677,6 +677,7 @@ class TestLoadRepoBottles:
         assert _parse_repo_bottle(name="x", obj=obj) is None
 
 
+@pytest.mark.parametrize("status", ["disable", "deprecation"])
 @pytest.mark.parametrize(
     ("formula", "cask", "want"),
     [
@@ -686,22 +687,29 @@ class TestLoadRepoBottles:
         ("both", "both", "both"),
     ],
 )
-def test_disable_reason_and_replacement(formula, cask, want) -> None:
-    """Test that a disabled package keeps its reason, and its replacement's install args.
+def test_status_reason_and_replacement(status, formula, cask, want) -> None:
+    """Test that a disabled or deprecated package keeps its reason and replacement.
+
+    A disabled one is deprecated too, but keeps why it was disabled.
 
     Args:
+        status: The prefix of the feed's fields for the status in force.
         formula: The replacement formula.
         cask: The replacement cask.
         want: The args stored.
     """
-    disabled = {
-        "disabled": True,
-        "disable_reason": "unmaintained",
-        "disable_replacement_formula": formula,
-        "disable_replacement_cask": cask,
+    obj = {
+        "deprecated": True,
+        "deprecation_reason": "repo_archived",
+        "disabled": status == "disable",
+        "disable_date": "2027-01-05",
+        f"{status}_reason": "unmaintained",
+        f"{status}_replacement_formula": formula,
+        f"{status}_replacement_cask": cask,
     }
-    parsed = _parse_formula({"name": "old", **disabled}, platform=None)
+    parsed = _parse_formula({"name": "old", **obj}, platform=None)
     assert parsed is not None
 
-    for row in (parsed[0], _parse_cask({"token": "old", **disabled})):
-        assert (row["disable_reason"], row["replacement"]) == ("unmaintained", want)
+    for row in (parsed[0], _parse_cask({"token": "old", **obj})):
+        assert (row["status_reason"], row["replacement"]) == ("unmaintained", want)
+        assert row["disable_date"] == "2027-01-05"

@@ -14,7 +14,7 @@ from brewery.core.logging import BreweryLogger, get_logger
 
 log: BreweryLogger = get_logger(name=__name__)
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _DB_FILENAME = "catalog.db"
 
@@ -37,8 +37,9 @@ CREATE TABLE formula (
     bottle_rebuild INTEGER NOT NULL DEFAULT 0,
     deprecated     INTEGER NOT NULL DEFAULT 0,
     disabled       INTEGER NOT NULL DEFAULT 0,
-    disable_reason TEXT,                        -- brew's reason key, or its own text
-    replacement    TEXT                         -- `brewery install` args, when disabled
+    status_reason  TEXT,                        -- why disabled, else deprecated: brew's key or text
+    replacement    TEXT,                        -- `brewery install` args, when disabled/deprecated
+    disable_date   TEXT                         -- ISO date, may be in the future
 );
 
 CREATE TABLE cask (
@@ -58,8 +59,9 @@ CREATE TABLE cask (
     language_variations TEXT,     -- JSON; per-locale url/sha256 overrides
     deprecated   INTEGER NOT NULL DEFAULT 0,
     disabled     INTEGER NOT NULL DEFAULT 0,
-    disable_reason TEXT,          -- as in `formula`
-    replacement  TEXT             -- as in `formula`
+    status_reason TEXT,           -- as in `formula`
+    replacement  TEXT,            -- as in `formula`
+    disable_date TEXT             -- as in `formula`
 );
 
 CREATE TABLE deps (
@@ -113,8 +115,9 @@ _FORMULA_COLUMNS: tuple[str, ...] = (
     "bottle_rebuild",
     "deprecated",
     "disabled",
-    "disable_reason",
+    "status_reason",
     "replacement",
+    "disable_date",
 )
 _CASK_COLUMNS: tuple[str, ...] = (
     "token",
@@ -133,8 +136,9 @@ _CASK_COLUMNS: tuple[str, ...] = (
     "language_variations",
     "deprecated",
     "disabled",
-    "disable_reason",
+    "status_reason",
     "replacement",
+    "disable_date",
 )
 
 _REPO_BOTTLE_COLUMNS: tuple[str, ...] = (
@@ -188,8 +192,11 @@ class FormulaRow:
     disabled: bool
     post_install_steps: Any | None = None  # parsed JSON (list) or None
     repo_bottle: bool = False  # The bottle repo's bottle stands in for core's
-    disable_reason: str | None = None  # brew's reason key, or its own text
-    replacement: str | None = None  # `brewery install` args, when disabled
+    status_reason: str | None = (
+        None  # Why disabled, else deprecated: brew's key or text
+    )
+    replacement: str | None = None  # `brewery install` args, when either
+    disable_date: str | None = None  # ISO date, may be in the future
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,8 +219,9 @@ class CaskRow:
     language_variations: Any | None
     deprecated: bool
     disabled: bool
-    disable_reason: str | None = None  # As in `FormulaRow`
+    status_reason: str | None = None  # As in `FormulaRow`
     replacement: str | None = None
+    disable_date: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,8 +286,9 @@ def _formula_from_row(row: sqlite3.Row) -> FormulaRow:
         bottle_rebuild=row["bottle_rebuild"],
         deprecated=bool(row["deprecated"]),
         disabled=bool(row["disabled"]),
-        disable_reason=row["disable_reason"],
+        status_reason=row["status_reason"],
         replacement=row["replacement"],
+        disable_date=row["disable_date"],
     )
 
 
@@ -309,8 +318,9 @@ def _cask_from_row(row: sqlite3.Row) -> CaskRow:
         language_variations=_json_or_none(row["language_variations"]),
         deprecated=bool(row["deprecated"]),
         disabled=bool(row["disabled"]),
-        disable_reason=row["disable_reason"],
+        status_reason=row["status_reason"],
         replacement=row["replacement"],
+        disable_date=row["disable_date"],
     )
 
 

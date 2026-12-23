@@ -921,7 +921,7 @@ class TestInstallCasks:
                     url="https://example.org/foo.zip",
                     artifacts=msgspec.json.encode([{"pkg": ["Foo.pkg"]}]),
                     disabled=1,
-                    disable_reason="requires a login to download",
+                    status_reason="requires a login to download",
                 )
             ]
         )
