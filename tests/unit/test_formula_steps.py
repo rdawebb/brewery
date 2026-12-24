@@ -496,19 +496,163 @@ def _script(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-def test_gcc_runtime_is_a_no_op_on_macos_only(prefix) -> None:
-    """Test that GCC's runtime set-up does nothing on macOS, and goes to brew on Linux."""
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+def test_gcc_runtime_is_a_no_op_on_macos(prefix) -> None:
+    """Test that GCC's runtime set-up does nothing on macOS."""
     ctx = _ctx(prefix, "gcc", "16.2.0")
     steps = [{"type": "configure_gcc_runtime"}]
-
-    if sys.platform != "darwin":
-        assert formula_unsupported(steps, ctx) == "step `configure_gcc_runtime`"
-        return
 
     assert formula_unsupported(steps, ctx) == ""
     run_steps(steps, ctx)
 
     assert not (prefix / "lib").exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "version", "brewed"),
+    [("gcc", "16.2.0", False), ("gcc@15", "15.3.0", True), ("gcc@9", "9.5.0", False)],
+)
+def test_gcc_specs_point_at_the_prefix(
+    prefix, monkeypatch, name, version, brewed
+) -> None:
+    """Test the Linux specs file and startup links, with and without brewed glibc.
+
+    Args:
+        prefix: The Homebrew prefix.
+        monkeypatch: The pytest monkeypatch fixture.
+        name: The formula.
+        version: Its version.
+        brewed: Whether glibc is installed.
+    """
+    monkeypatch.setattr(sys, "platform", "linux")
+    ctx = _ctx(prefix, name, version)
+    major = version.split(".")[0]
+    libgcc = ctx.roots["lib"] / "gcc"
+    libgcc.mkdir(parents=True)
+    glibc = prefix / "opt" / "glibc"
+    crt = glibc / "lib" if brewed else prefix.parent / "sys"
+    crt.mkdir(parents=True)
+    (crt / "crti.o").touch()
+    (crt / "libc.so").touch()
+    gcc = ctx.roots["bin"] / f"gcc-{major}"
+    default = "*link_command:\nld %o %D\n\n"
+
+    def run_tool(exe, args, _ctx) -> str:
+        flag = args[0]
+        if flag == "-print-file-name=crti.o":
+            assert exe == Path("/usr/bin/cc")
+            return f"{crt}/crti.o\n"
+
+        assert exe == gcc
+        if flag == "-dumpspecs":
+            assert not (libgcc / "specs").exists()  # GCC would read it back
+            return default
+
+        return {
+            "-print-libgcc-file-name": f"{libgcc}/libgcc.a\n",
+            "-print-multiarch": "x86_64-linux-gnu\n",
+        }[flag]
+
+    monkeypatch.setattr(cask_steps, "_run_tool", run_tool)
+    steps = [{"type": "configure_gcc_runtime"}]
+
+    assert formula_unsupported(steps, ctx) == ""
+    run_steps(steps, ctx)
+    first = (libgcc / "specs").read_text()
+    run_steps(steps, ctx)
+
+    lib = f"{prefix}/lib"
+    libdir = f"{lib}/gcc/{'current' if name == 'gcc' else major}"
+    after = (
+        f"-idirafter {glibc}/include"
+        if brewed
+        else "-idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include"
+    )
+    link = f"-nostdlib -L{libgcc} -L{glibc}/lib" if brewed else "+"
+    new = int(major) >= 11
+    want = (
+        f"*link_command:\nld %o {'%(homebrew_rpath) ' if new else ''}%D\n\n"
+        f"*cpp_unique_options:\n+ -isysroot {prefix}/nonexistent"
+        f" -idirafter {prefix}/include {after}\n\n"
+        f"*link_libgcc:\n{link} -L{libdir} -L{lib}\n\n"
+        f"*link:\n+ --dynamic-linker {lib}/ld.so -rpath {libdir}"
+        + (f"\n\n*homebrew_rpath:\n-rpath {lib}\n\n" if new else f" -rpath {lib}\n\n")
+    )
+    assert first == (libgcc / "specs").read_text() == want
+    assert (libgcc / "specs.orig").read_text() == default
+    assert (libgcc / "crti.o").readlink() == crt / "crti.o"
+    assert not (libgcc / "libc.so").exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "c_locale"),
+    [("glibc", ["-i C -f UTF-8 C.UTF-8"]), ("glibc@2.17", [])],
+)
+def test_glibc_builds_the_users_locales(prefix, monkeypatch, name, c_locale) -> None:
+    """Test that glibc builds the environment's locales, and links the timezone data.
+
+    Args:
+        prefix: The Homebrew prefix.
+        monkeypatch: The pytest monkeypatch fixture.
+        name: The formula.
+        c_locale: The `localedef` call for `C.UTF-8`, which only a new glibc has.
+    """
+    for key in [k for k in os.environ if k == "LANG" or k.startswith("LC_")]:
+        monkeypatch.delenv(key)
+
+    for key, value in {
+        "LANG": "de_DE.utf8",
+        "LC_TIME": "en_GB",
+        "LC_CTYPE": "C.UTF-8",
+        "LC_NUMERIC": "C",
+        "LC_MONETARY": "de_DE.UTF-8@euro",
+        "LC_PAPER": "bad_XX.UTF-8",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    log = prefix.parent / "log"
+    ctx = _ctx(prefix, name, "2.39")
+    _script(
+        ctx.roots["bin"] / "localedef",
+        f'echo "localedef $*" >> {log}\n[ "$2" != bad_XX ]',
+    )
+    steps = [{"type": "configure_glibc_runtime"}]
+
+    assert formula_unsupported(steps, ctx) == ""
+    run_steps(steps, ctx)
+    run_steps(steps, ctx)  # The timezone links are there already
+
+    assert log.read_text().splitlines() == 2 * [
+        f"localedef {args}"
+        for args in [
+            *c_locale,
+            "-i bad_XX -f UTF-8 bad_XX.UTF-8",  # Fails, and the rest are still built
+            "-i de_DE@euro -f UTF-8 de_DE.UTF-8@euro",
+            "-i de_DE -f UTF-8 de_DE.utf8",
+            "-i en_GB en_GB",
+            "-i en_US -f UTF-8 en_US.UTF-8",
+        ]
+    ]
+    assert (ctx.roots["lib"] / "locale").is_dir()
+    for link, source in (
+        (prefix / "etc" / "localtime", Path("/etc/localtime")),
+        (ctx.roots["share"] / "zoneinfo", Path("/usr/share/zoneinfo")),
+    ):
+        assert link.is_symlink() == source.exists()
+        if source.exists():
+            assert link.readlink() == source
+
+
+def test_glibc_fails_without_the_default_locale(prefix, monkeypatch) -> None:
+    """Test that failing to build `en_US.UTF-8` fails the step."""
+    for key in [k for k in os.environ if k == "LANG" or k.startswith("LC_")]:
+        monkeypatch.delenv(key)
+
+    ctx = _ctx(prefix, "glibc", "2.39")
+    _script(ctx.roots["bin"] / "localedef", "exit 1")
+
+    with pytest.raises(CellarError, match="localedef failed"):
+        run_steps([{"type": "configure_glibc_runtime"}], ctx)
 
 
 def test_clang_points_at_the_clt_sdk(prefix) -> None:
@@ -678,7 +822,7 @@ def test_a_cask_does_not_take_a_formula_only_step(kind) -> None:
 @pytest.mark.parametrize(
     ("steps", "reason"),
     [
-        ([{"type": "configure_glibc_runtime"}], "step `configure_glibc_runtime`"),
+        ([{"type": "bootstrap_pypy"}], "step `bootstrap_pypy`"),
         (
             [{"type": "mkdir_p", "path": {"path": "x", "base": "staged_path"}}],
             "base `staged_path`",

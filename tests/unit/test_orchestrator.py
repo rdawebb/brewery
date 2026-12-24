@@ -1149,7 +1149,7 @@ class TestKegOnlyPostInstall:
                 "post_install: `inreplace` step failed",
                 False,
             ),
-            ({"type": "configure_glibc_runtime"}, None, True),
+            ({"type": "bootstrap_pypy"}, None, True),
         ],
         ids=["native", "failed_step", "unknown_type"],
     )

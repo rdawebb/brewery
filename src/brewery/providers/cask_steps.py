@@ -139,8 +139,8 @@ _FORMULA_KEYS: Mapping[str, frozenset[str]] = {
     "configure_clang_system": frozenset(),
     "configure_php": frozenset(),
     "bootstrap_cpython": frozenset(),
-    # A no-op on macOS
-    **({"configure_gcc_runtime": frozenset()} if sys.platform == "darwin" else {}),
+    "configure_gcc_runtime": frozenset(),
+    "configure_glibc_runtime": frozenset(),
 }
 
 # Path spec bases: `Context.roots`' keys (the dirs are `DEFAULT_DIRS`'), and the
@@ -1608,6 +1608,129 @@ def _bootstrap_cpython(step: Mapping[str, Any], ctx: Context) -> None:
             f.chmod(f.stat().st_mode | stat.S_IWUSR)
 
 
+def _configure_gcc_runtime(step: Mapping[str, Any], ctx: Context) -> None:
+    """Run a `configure_gcc_runtime` step: point GCC at the prefix's libs and linker.
+
+    Links the C startup objects beside libgcc and writes GCC's `specs` file there.
+    Does nothing on macOS.
+
+    Args:
+        step: The step.
+        ctx: The context.
+    """
+    if sys.platform == "darwin":
+        return
+
+    hp, major = ctx.prefix, ctx.values["version.major"]
+    gcc = ctx.roots["bin"] / f"gcc-{major}"
+
+    def ask(exe: Path, flag: str) -> str:
+        return _run_tool(exe, [flag], ctx)
+
+    libgcc = Path(ask(gcc, "-print-libgcc-file-name").strip()).parent
+    glibc = hp / "opt/glibc"
+    brewed = (glibc / "lib").is_dir()
+    crt = (
+        glibc / "lib"
+        if brewed
+        else Path(ask(Path("/usr/bin/cc"), "-print-file-name=crti.o").strip()).parent
+    )
+
+    for obj in crt.glob("*crt?.o"):
+        link = libgcc / obj.name
+        link.unlink(missing_ok=True)
+        link.symlink_to(obj)
+
+    # GCC reads an existing specs file, so `-dumpspecs` would repeat our additions
+    specs, orig = libgcc / "specs", libgcc / "specs.orig"
+    specs.unlink(missing_ok=True)
+    default = ask(gcc, "-dumpspecs")
+    _atomic_write(orig, default)
+
+    include = [hp / "include"]
+    if brewed:
+        include.append(glibc / "include")
+
+    else:
+        usr = Path("/usr/include")
+        include += [usr / ask(gcc, "-print-multiarch").strip(), usr]
+
+    current = "current" if ctx.values["formula_name"] == "gcc" else major
+    libdir = hp / "lib/gcc" / current
+    idirafter = " ".join(f"-idirafter {d}" for d in include)
+    link_libgcc = f"-nostdlib -L{libgcc} -L{glibc}/lib" if brewed else "+"
+    rpath = f"-rpath {hp}/lib"
+    link_rpath, rpath_spec = f" {rpath}", ""
+
+    # From GCC 11 the prefix's rpath goes after the objects, so the user's come first
+    if int(major) >= 11:
+        default = default.replace(" %o ", " %o %(homebrew_rpath) ")
+        link_rpath, rpath_spec = "", f"*homebrew_rpath:\n{rpath}\n\n"
+
+    # GCC rejects two blank lines in a row
+    _atomic_write(
+        specs,
+        f"{default}"
+        f"*cpp_unique_options:\n+ -isysroot {hp}/nonexistent {idirafter}\n\n"
+        f"*link_libgcc:\n{link_libgcc} -L{libdir} -L{hp}/lib\n\n"
+        f"*link:\n+ --dynamic-linker {hp}/lib/ld.so -rpath {libdir}{link_rpath}\n\n"
+        f"{rpath_spec}",
+    )
+
+
+def _configure_glibc_runtime(step: Mapping[str, Any], ctx: Context) -> None:
+    """Run a `configure_glibc_runtime` step: link the timezone data, build locales.
+
+    Builds `en_US.UTF-8` and the locales the user's environment names; one of theirs
+    that can't be built is skipped with a warning.
+
+    Args:
+        step: The step.
+        ctx: The context.
+
+    Raises:
+        CellarError: If `en_US.UTF-8` can't be built.
+    """
+    roots = ctx.roots
+    for source, target in (
+        (Path("/etc/localtime"), roots["etc"] / "localtime"),
+        (Path("/usr/share/zoneinfo"), roots["share"] / "zoneinfo"),
+    ):
+        if source.exists() and not os.path.lexists(target):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(source)
+
+    (roots["lib"] / "locale").mkdir(parents=True, exist_ok=True)
+
+    # From brewery's own environment, as `ctx.env` has no locale; the versioned glibcs
+    # are too old to have a `C` locale to build
+    old = ctx.values["formula_name"] != "glibc"
+    wanted = {
+        v
+        for k, v in os.environ.items()
+        if (k == "LANG" or k.startswith("LC_"))
+        and v not in ("", "C", "POSIX")
+        and not (old and v.startswith("C."))
+    }
+
+    for locale in sorted(wanted | {"en_US.UTF-8"}):
+        # `lang[.charmap][@modifier]`; the modifier is part of the source's name
+        base, at, modifier = locale.partition("@")
+        lang, _, charmap = base.partition(".")
+        charmap = "UTF-8" if charmap == "utf8" else charmap
+        source = f"{lang}{at}{modifier}"
+        args = ["-i", source, *(["-f", charmap] if charmap else []), locale]
+        try:
+            _run_tool(roots["bin"] / "localedef", args, ctx)
+
+        except CellarError as exc:
+            if locale == "en_US.UTF-8":
+                raise
+
+            # Such as the bare `UTF-8` macOS terminals forward over SSH
+            log.warning(f"Skipping locale {locale}: {exc}")
+
+
 def _delete_keychain_certificate(step: Mapping[str, Any], ctx: Context) -> None:
     """Run a `delete_keychain_certificate` step, for one certificate or all so named.
 
@@ -1671,6 +1794,7 @@ _RUNNERS: Mapping[str, Callable[[Mapping[str, Any], Context], None]] = {
     "configure_clang_system": _configure_clang_system,
     "configure_php": _configure_php,
     "bootstrap_cpython": _bootstrap_cpython,
-    "configure_gcc_runtime": lambda step, ctx: None,  # Linux-only work
+    "configure_gcc_runtime": _configure_gcc_runtime,
+    "configure_glibc_runtime": _configure_glibc_runtime,
     "delete_keychain_certificate": _delete_keychain_certificate,
 }
