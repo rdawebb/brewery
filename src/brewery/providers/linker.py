@@ -630,12 +630,22 @@ def _explode(dst: Path, src: Path) -> list[Path]:
 def make_relative_symlink(dst: Path, src: Path) -> None:
     """Create a relative symlink, atomically replacing whatever is already at `dst`.
 
+    Args:
+        dst: The destination path.
+        src: The source path.
+    """
+    replace_symlink(dst, os.path.relpath(src, dst.parent))
+
+
+def replace_symlink(dst: Path, target: str) -> None:
+    """Create a symlink, atomically replacing whatever is already at `dst`.
+
     The link is staged beside `dst` and renamed over it, so a concurrent reader
     never sees `dst` missing, as it would between an unlink and a symlink.
 
     Args:
         dst: The destination path.
-        src: The source path.
+        target: What the link says, absolute or relative to `dst`'s dir.
     """
     dst.parent.mkdir(parents=True, exist_ok=True)
 
@@ -643,7 +653,7 @@ def make_relative_symlink(dst: Path, src: Path) -> None:
     tmp = dst.with_name(f".{dst.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.unlink(missing_ok=True)  # Stale stage from a crashed peer
 
-    os.symlink(os.path.relpath(src, dst.parent), tmp)
+    os.symlink(target, tmp)
     try:
         os.replace(tmp, dst)
 

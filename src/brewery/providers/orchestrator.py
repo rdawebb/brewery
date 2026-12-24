@@ -37,6 +37,7 @@ from brewery.providers.cellar import install_to_cellar, rmtree
 from brewery.providers.downloader import BottleRef, ProgressCb
 from brewery.providers.extractor import extract_bottle
 from brewery.providers.linker import link_keg, unlink_keg
+from brewery.providers.linux_runtime import RUNTIME_FORMULAE, set_up_linux_runtime
 from brewery.providers.manifest import BottleTabInfo
 from brewery.providers.receipt import (
     RuntimeDependency,
@@ -668,10 +669,15 @@ class Orchestrator:
 
         Returns:
             The InstallReport.
+
+        Raises:
+            CellarError: If a Linux host has no dynamic linker for the prefix to use.
         """
         report = InstallReport()
         if not to_install:
             return report
+
+        await self._set_up_runtime()  # First, as post-install steps run poured tools
 
         # Each build waits for its build deps, poured first; with building off/declined,
         # or the formula held, an unbottled formula is doomed, so nothing joins
@@ -761,6 +767,8 @@ class Orchestrator:
                     # An unexpected error degrades this formula to FAILED
                     try:
                         outcome = task.result()
+                        if name in RUNTIME_FORMULAE:
+                            await self._set_up_runtime()
 
                     except asyncio.CancelledError:
                         raise
@@ -792,6 +800,18 @@ class Orchestrator:
             self.progress.end()
 
         return report
+
+    async def _set_up_runtime(self) -> None:
+        """Set up the prefix's Linux runtime, continuing without if unwritable.
+
+        Raises:
+            CellarError: If the prefix has no dynamic linker to use.
+        """
+        try:
+            await asyncio.to_thread(set_up_linux_runtime, self.cfg.prefix)
+
+        except OSError as exc:  # The pours fail on it too, and fall back to brew
+            log.warning(event="linux_runtime_failed", error=str(exc))
 
     def _closure(self, names: Iterable[str], *, include_roots: bool) -> set[str]:
         """The transitive runtime-dependency closure of `names`; see `runtime_closure`.

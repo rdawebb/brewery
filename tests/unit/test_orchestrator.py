@@ -12,7 +12,7 @@ from _locks import held_rack
 from _mocks import _NullSink, _RecordingProgress
 
 import brewery.providers.orchestrator as orch_mod
-from brewery.core.errors import DownloadError, LinkError, ManifestError
+from brewery.core.errors import CellarError, DownloadError, LinkError, ManifestError
 from brewery.providers.downloader import BottleRef
 from brewery.providers.linker import link_keg
 from brewery.providers.manifest import BottleTabInfo
@@ -27,6 +27,22 @@ from brewery.providers.orchestrator import (
 pytestmark = pytest.mark.asyncio
 
 CFG = InstallConfig(prefix=Path("/opt/hb"), repository=Path("/opt/hb"), api_path="/api")
+
+
+@pytest.fixture(autouse=True)
+def runtime_setups(monkeypatch) -> list[Path]:
+    """Keep the Linux runtime set-up off `CFG`'s prefix, recording each call.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        The prefixes it was called with.
+    """
+    calls: list[Path] = []
+    monkeypatch.setattr(orch_mod, "set_up_linux_runtime", calls.append)
+
+    return calls
 
 
 def _tab(name: str = "x") -> BottleTabInfo:
@@ -1176,6 +1192,99 @@ class TestKegOnlyPostInstall:
         assert (("postinstall", "p") in brew.calls) is to_brew
         if note is not None:
             assert report.notes["p"][0].startswith(note)
+
+
+class TestLinuxRuntime:
+    """Tests for when the Linux runtime set-up runs."""
+
+    async def test_runs_first_and_again_before_gccs_dependents(
+        self, monkeypatch
+    ) -> None:
+        """Test that it runs before any pour, then after gcc but before its dependent.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+        deps = {"app": ["gcc"], "gcc": ["gmp"], "gmp": []}
+        order: list[str] = []
+        monkeypatch.setattr(
+            orch_mod, "set_up_linux_runtime", lambda _: order.append("setup")
+        )
+        o = _make(
+            MockCatalogPort(_graph(deps), deps),
+            MockDownloader(),
+            MockTab(),
+            MockBrew(),
+            native={},
+            order=order,
+        )
+        await o.install(["app"])
+
+        assert order == ["setup", "gmp", "gcc", "setup", "app"]
+
+    async def test_an_unwritable_prefix_does_not_stop_the_run(
+        self, monkeypatch
+    ) -> None:
+        """Test that an `OSError` is left for the pours to report.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+
+        def fail(_) -> None:
+            raise PermissionError("no")
+
+        monkeypatch.setattr(orch_mod, "set_up_linux_runtime", fail)
+        o = _make(
+            MockCatalogPort(_graph({"p": []}), {"p": []}),
+            MockDownloader(),
+            MockTab(),
+            MockBrew(),
+            native={},
+        )
+        report = await o.install(["p"])
+
+        assert report.outcomes["p"] is Outcome.NATIVE
+
+    async def test_losing_the_linker_mid_run_fails_only_that_formula(
+        self, monkeypatch
+    ) -> None:
+        """Test that a `CellarError` after gcc's pour still leaves a full report.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+        calls: list[Path] = []
+
+        def fail_second(prefix: Path) -> None:
+            calls.append(prefix)
+            if len(calls) == 2:
+                raise CellarError("no dynamic linker", path=prefix)
+
+        monkeypatch.setattr(orch_mod, "set_up_linux_runtime", fail_second)
+        deps = {"gcc": [], "p": []}
+        o = _make(
+            MockCatalogPort(_graph(deps), deps),
+            MockDownloader(),
+            MockTab(),
+            MockBrew(),
+            native={},
+        )
+        report = await o.install(["gcc", "p"])
+
+        assert report.outcomes == {"gcc": Outcome.FAILED, "p": Outcome.NATIVE}
+        assert "no dynamic linker" in report.notes["gcc"][0]
+
+    async def test_nothing_to_install_sets_nothing_up(self, runtime_setups) -> None:
+        """Test that a run with nothing to pour leaves the prefix alone.
+
+        Args:
+            runtime_setups: The recorded set-up calls.
+        """
+        cat = MockCatalogPort(_graph({"p": []}), {"p": []}, satisfied=["p"])
+        await _make(cat, MockDownloader(), MockTab(), MockBrew()).install(["p"])
+
+        assert runtime_setups == []
 
 
 class TestRuntimeDeps:
