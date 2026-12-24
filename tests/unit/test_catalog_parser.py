@@ -14,12 +14,14 @@ from brewery.core.catalog.parser import (
     _parse_formula,
     _parse_repo_bottle,
     candidate_tags,
+    load_formulae,
     load_repo_bottles,
     platform_tag,
     resolve_bottle,
 )
 from brewery.core.errors import CatalogFetchError
 from brewery.core.host import Platform
+from brewery.core.settings import BottleSettings, Settings
 
 
 class TestMacosTag:
@@ -431,6 +433,48 @@ class TestParseFormula:
         obj = self._umf_obj(files)
         _, deps, _ = _parsed_formula(obj, platform=Platform("amd64", "macos", major))
         assert [d["dep"] for d in deps if d["kind"] == "runtime"] == expected
+
+    @pytest.mark.parametrize(
+        ("files", "platform", "repo_url", "expected"),
+        [
+            pytest.param({}, ("amd64", 26), "https://r", ["sqlite"], id="tahoe"),
+            pytest.param({}, ("amd64", 15), "https://r", ["sqlite"], id="sequoia"),
+            pytest.param({}, ("amd64", 14), "https://r", ["jq", "sqlite"], id="sonoma"),
+            pytest.param({}, ("amd64", 26), "", [], id="repo_off"),
+            pytest.param({}, ("arm64", 26), "https://r", [], id="arm"),
+            pytest.param(
+                {"all": {"url": "u"}}, ("amd64", 26), "https://r", [], id="core_bottle"
+            ),
+        ],
+    )
+    def test_repo_tag_bounds_deps_without_a_core_bottle(
+        self, tmp_path, monkeypatch, files, platform, repo_url, expected
+    ) -> None:
+        """Test that a formula the repo may pour gets the deps its bottle needs.
+
+        The repo's index isn't loaded. Build deps still go by the host.
+        """
+        monkeypatch.setattr(
+            "brewery.core.catalog.parser.load_settings",
+            lambda: Settings(bottles=BottleSettings(repo_url=repo_url)),
+        )
+        obj = self._obj(
+            dependencies=[],
+            uses_from_macos=["sqlite", "jq", {"flex": "build"}],
+            uses_from_macos_bounds=[
+                {"since": "tahoe"},
+                {"since": "sequoia"},
+                {"since": "tahoe"},
+            ],
+            bottle={"stable": {"files": files}},
+        )
+        arch, major = platform
+        with Catalog(tmp_path / "catalog.db") as cat:
+            load_formulae(
+                cat, msgspec.json.encode([obj]), Platform(arch, "macos", major)
+            )
+            assert sorted(cat.runtime_deps("wget")) == expected
+            assert cat.build_deps("wget") == ([] if major == 26 else ["flex"])
 
     def test_linux_needs_every_uses_from_macos_entry(self) -> None:
         """Test that Linux, with no macOS to provide them, keeps all but test ones."""

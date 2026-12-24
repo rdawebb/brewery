@@ -269,6 +269,52 @@ class TestRepoIndex:
 
         assert _REPO_FEED.url not in [url for url, _ in client.requests]
 
+    async def test_toggling_the_repo_reparses_the_formula_feed(
+        self, empty_catalog, fixture_text, http_client, monkeypatch
+    ) -> None:
+        """Test that turning the repo off or on refetches formulae in full, once.
+
+        Their deps depend on it, so a 304 would keep the wrong ones.
+        """
+        from brewery.core.catalog import parser
+        from brewery.core.settings import write_setting
+
+        monkeypatch.setenv("BREWERY_CONFIG_HOME", str(empty_catalog.db_path.parent))
+        obj = msgspec.json.decode(_formula_body(fixture_text))[0] | {
+            "name": "needs-sqlite",
+            "dependencies": [],
+            "uses_from_macos": ["sqlite"],
+            "uses_from_macos_bounds": [{"since": "tahoe"}],
+            "bottle": {},
+            "variations": {},
+        }
+        monkeypatch.setattr(
+            parser, "current_platform", lambda: Platform("amd64", "macos", 26)
+        )
+
+        async def refresh() -> str | None:
+            """Refresh, and return the ETag sent for the formula feed."""
+            client = http_client(
+                both_feeds(ok(msgspec.json.encode([obj]), ETag='"f1"'), not_modified())
+                | {_REPO_FEED.url: not_modified()}
+            )
+            await refresh_catalog(empty_catalog, client=client)
+            sent = next(h for url, h in client.requests if url == api.FORMULA_FEED.url)
+            return sent.get("If-None-Match")
+
+        await refresh()
+        for url, deps in (
+            ("", []),
+            ("https://rdawebb.github.io/brewery-bottles", ["sqlite"]),
+        ):
+            assert not cr.is_stale(empty_catalog)
+            write_setting("bottles.repo_url", url)
+            assert cr.is_stale(empty_catalog)
+
+            assert await refresh() is None
+            assert list(empty_catalog.runtime_deps("needs-sqlite")) == deps
+            assert await refresh() == '"f1"'
+
 
 class TestErrorHandling:
     """Tests for the failure paths."""

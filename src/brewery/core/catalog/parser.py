@@ -9,8 +9,9 @@ import msgspec
 
 from brewery.core.catalog.store import Catalog
 from brewery.core.errors import CatalogFetchError
-from brewery.core.host import Platform, current_platform
+from brewery.core.host import Platform, current_platform, is_intel_mac
 from brewery.core.logging import BreweryLogger, get_logger
+from brewery.core.settings import load_settings
 
 log: BreweryLogger = get_logger(name=__name__)
 
@@ -28,6 +29,10 @@ _MACOS_CODENAMES: dict[int, str] = {
 _MACOS_MAJORS_DESC: tuple[int, ...] = tuple(sorted(_MACOS_CODENAMES, reverse=True))
 
 _CODENAME_MAJORS: dict[str, int] = {v: k for k, v in _MACOS_CODENAMES.items()}
+
+# The macOS the bottle repo builds for; fixed, as the formula feed may load without/before
+# the repo's index
+_REPO_MAJOR = _CODENAME_MAJORS["sequoia"]
 
 _ANY_TAG = "all"  # The :any / :any_skip_relocation bottle, arch-independent
 
@@ -212,13 +217,14 @@ def load_formulae(
     """
     resolved: Platform | None = platform or current_platform()
     entries: list[Any] = _decode_feed(name="formula", body=body)
+    repo_on = is_intel_mac(resolved) and bool(load_settings().bottles.repo_url)
 
     formulae: list[dict[str, Any]] = []
     deps: list[dict[str, Any]] = []
     aliases: list[dict[str, Any]] = []
 
     for obj in entries:
-        parsed = _parse_formula(obj=obj, platform=resolved)
+        parsed = _parse_formula(obj=obj, platform=resolved, repo_on=repo_on)
         if parsed is None:
             log.warning(event="formula_malformed", name=obj.get("name"))
             continue
@@ -340,13 +346,14 @@ def _parse_repo_bottle(name: str, obj: Any) -> dict[str, Any] | None:
 
 
 def _parse_formula(
-    obj: dict[str, Any], platform: Platform | None
+    obj: dict[str, Any], platform: Platform | None, *, repo_on: bool = False
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]] | None:
     """Trim one formula entry to its catalog row, deps, and alias rows.
 
     Args:
         obj: The formula object to parse.
         platform: The current platform, or None (source-only -> no bottle).
+        repo_on: Whether the bottle repo may supply a bottle core doesn't have.
 
     Returns:
         A tuple of the catalog row, deps, and alias rows, or None if an
@@ -401,11 +408,12 @@ def _parse_formula(
         # A pour runs against the macOS its bottle was built for; `all`, or against
         # the host for source builds; None on Linux
         codename: str = bottle.tag.removeprefix("arm64_") if bottle else ""
-        dep_names += _uses_from_macos_deps(
-            obj=obj,
-            os_major=_CODENAME_MAJORS.get(codename, platform.macos_major),
-            kind="runtime",
-        )
+        os_major = _CODENAME_MAJORS.get(codename, platform.macos_major)
+        if repo_on and bottle is None and os_major is not None:
+            # A build gets these too, though it may not need them
+            os_major = min(os_major, _REPO_MAJOR)
+
+        dep_names += _uses_from_macos_deps(obj=obj, os_major=os_major, kind="runtime")
         build_names += _uses_from_macos_deps(
             obj=obj, os_major=platform.macos_major, kind="build"
         )
