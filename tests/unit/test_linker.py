@@ -9,7 +9,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
 
-import orjson
+import msgspec
 import pytest
 from _layout import write_keg
 from _locks import held_structure
@@ -997,7 +997,7 @@ class TestUnlink:
         _mk(keg, "bin/tool", "x")
         _mk(keg, "lib/libfoo.dylib", "y")
         link_keg(keg, prefix=empty_prefix, name="tool")
-        data = orjson.loads((keg / _LINK_MANIFEST).read_bytes())
+        data = msgspec.json.decode((keg / _LINK_MANIFEST).read_bytes())
         assert set(data["linked"]) == {"bin/tool", "lib/libfoo.dylib"}
 
     def test_unlink_removes_recorded_links(self, tmp_path, empty_prefix) -> None:

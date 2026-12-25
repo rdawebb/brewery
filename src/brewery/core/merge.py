@@ -327,7 +327,7 @@ def _catalog_formula_package(catalog: Catalog, row: FormulaRow) -> Package:
         versions=[latest] if latest else [],
         desc=row.desc,
         status=PackageStatus.NONE,
-        deps=[Dependency(name=d) for d in catalog.deps_of(row.name)],
+        deps=[Dependency(name=d) for d in catalog.runtime_deps(row.name)],
         tap=row.tap,
         metadata={"latest_version": latest},
     )

@@ -105,8 +105,28 @@ class TestEnsureCatalogPopulated:
         _ensure_catalog_populated(_repo(empty=True))
 
         assert warnings == [
-            {"event": "catalog_bootstrap_failed", "error": "no network"}
+            {"event": "catalog_foreground_refresh_failed", "error": "no network"}
         ]
+
+    @pytest.mark.parametrize(
+        ("fresh", "stale", "refreshed"),
+        [(True, True, True), (True, False, False), (False, True, False)],
+    )
+    def test_a_stale_catalog_is_refreshed_only_when_fresh_is_asked(
+        self, monkeypatch, bootstrap, fresh, stale, refreshed
+    ) -> None:
+        """Test that install and upgrade plan against a catalog no older than the refresh
+        interval, and that other commands never wait on the network.
+
+        A Mac asleep through launchd's refreshes otherwise plans against repo bottles
+        for versions core has moved past, and builds from source.
+        """
+        monkeypatch.setattr(refresh_mod, "is_stale", lambda catalog: stale)
+        repo = _repo(empty=False)
+
+        _ensure_catalog_populated(repo, fresh=fresh)
+
+        assert bootstrap.refreshed == ([repo.catalog] if refreshed else [])
 
 
 class TestRepository:
@@ -131,7 +151,7 @@ class TestRepository:
         monkeypatch.setattr(
             context_mod,
             "_ensure_catalog_populated",
-            lambda r: events.append("bootstrap"),
+            lambda r, **kw: events.append("bootstrap"),
         )
 
         return SimpleNamespace(repo=repo, events=events)

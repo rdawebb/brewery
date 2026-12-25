@@ -257,20 +257,25 @@ class TestDepsAndAliases:
             [{"alias": "curl-ssl", "name": "curl"}],
         )
 
-    def test_deps_of_sorted(self, empty_catalog) -> None:
+    def test_runtime_deps_sorted(self, empty_catalog) -> None:
         """Test that direct dependencies are returned sorted."""
         self._write_graph(empty_catalog)
-        assert empty_catalog.deps_of("curl") == ["ca-certs", "openssl"]
+        assert empty_catalog.runtime_deps("curl") == ["ca-certs", "openssl"]
 
-    def test_deps_of_none(self, empty_catalog) -> None:
+    def test_runtime_deps_none(self, empty_catalog) -> None:
         """Test that a formula with no deps returns an empty list."""
         self._write_graph(empty_catalog)
-        assert empty_catalog.deps_of("ca-certs") == []
+        assert empty_catalog.runtime_deps("ca-certs") == []
 
-    def test_used_by_reverse_index(self, empty_catalog) -> None:
-        """Test that reverse dependents are found via the dep index."""
-        self._write_graph(empty_catalog)
-        assert empty_catalog.used_by("ca-certs") == ["curl", "openssl"]
+    def test_build_deps_stay_out_of_runtime_deps(self, empty_catalog) -> None:
+        """Test that a build edge is read only by build_deps."""
+        empty_catalog.write_formulae(
+            [formula_dict("curl"), formula_dict("cmake")],
+            [{"pkg": "curl", "dep": "cmake", "kind": "build"}],
+            [],
+        )
+        assert empty_catalog.build_deps("curl") == ["cmake"]
+        assert empty_catalog.runtime_deps("curl") == []
 
     def test_resolve_alias_hit(self, empty_catalog) -> None:
         """Test that a known alias resolves to its canonical name."""
@@ -290,7 +295,7 @@ class TestDepsAndAliases:
         """
         self._write_graph(empty_catalog)
         empty_catalog.write_formulae([formula_dict("curl")], [], [])
-        assert empty_catalog.deps_of("curl") == []
+        assert empty_catalog.runtime_deps("curl") == []
 
     def test_write_formulae_clears_old_aliases(self, empty_catalog) -> None:
         """Test that re-writing formulae replaces the alias table wholesale."""

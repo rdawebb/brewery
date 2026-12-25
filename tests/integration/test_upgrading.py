@@ -7,7 +7,7 @@ import hashlib
 import shutil
 import sys
 
-import orjson
+import msgspec
 import pytest
 from _mocks import _NullSink, _RecordingProgress
 from _repo_helpers import _provider_calls, zip_app
@@ -262,12 +262,16 @@ class TestUpgrade:
                     "keg_only": 0,
                     "has_service": 0,
                     "post_install": 0,
+                    "post_install_steps": None,
                     "bottle_url": "https://ghcr.io/v2/homebrew/core/wget/blobs/sha256:dead",
                     "bottle_sha256": "d" * 64,
                     "bottle_cellar": ":any_skip_relocation",
                     "bottle_rebuild": 0,
-                    "deprecated": 0,
+                    "deprecated": 1,
                     "disabled": 0,
+                    "status_reason": None,
+                    "replacement": None,
+                    "disable_date": None,
                 }
             ],
             [],
@@ -316,7 +320,6 @@ class TestUpgrade:
                 source_modified_time=1,
                 compiler="clang",
                 runtime_dependencies=[],
-                arch="x86_64",
                 built_on={"os": "Macintosh"},
                 path_exec_files=[],
                 installed_size=None,
@@ -346,9 +349,11 @@ class TestUpgrade:
         monkeypatch.setattr("brewery.providers.brew.run_brew", no_brew)
 
         repo = Repository(catalog=empty_catalog)
+        caveats: list[tuple[str, str]] = []
         upgraded, current, _advisories, failures = await upgrade_packages(
-            repo, ["wget"]
+            repo, ["wget"], caveats=caveats
         )
+        assert caveats == [("wget", "is deprecated by Homebrew")]
 
         # Version bump reported, and reported once: a keg that moved is upgraded,
         # never also up-to-date
@@ -366,7 +371,7 @@ class TestUpgrade:
         # Old keg retained as a stale version and stamped for cleanup
         old = brew.cellar / "wget" / "1.0"
         assert old.exists()
-        sidecar = orjson.loads((old / ".brewery_replaced.json").read_bytes())
+        sidecar = msgspec.json.decode((old / ".brewery_replaced.json").read_bytes())
         assert sidecar["replaced_by"] == "2.0"
 
         # The rescan resolves the active version to 2.0 (1.0 is now a stale version)
@@ -407,7 +412,7 @@ class TestUpgradeCasks:
                         version=version,
                         url="https://example.org/foo.zip",
                         sha256=sha,
-                        artifacts=orjson.dumps(artifacts),
+                        artifacts=msgspec.json.encode(artifacts),
                     )
                 ]
             )
@@ -423,7 +428,7 @@ class TestUpgradeCasks:
     def _version(env) -> str:
         """The version foo's receipt records."""
         receipt = env.caskroom / "foo" / ".metadata" / "INSTALL_RECEIPT.json"
-        data = orjson.loads(receipt.read_bytes())
+        data = msgspec.json.decode(receipt.read_bytes())
 
         return data["source"]["version"]
 
@@ -469,8 +474,8 @@ class TestUpgradeCasks:
                     "foo",
                     version="2.0",
                     url="https://example.org/foo.zip",
-                    depends_on=orjson.dumps({"macos": {">=": ["99"]}}),
-                    artifacts=orjson.dumps([{"app": ["Foo.app"]}]),
+                    depends_on=msgspec.json.encode({"macos": {">=": ["99"]}}),
+                    artifacts=msgspec.json.encode([{"app": ["Foo.app"]}]),
                 )
             ]
         )

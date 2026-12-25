@@ -7,6 +7,7 @@ import pytest
 from brewery.cli.commands import daemon as daemon_mod
 from brewery.cli.commands.config import _config_status, _fmt_count
 from brewery.core.errors import EXIT_USER_ERROR, SysError
+from brewery.core.host import Platform
 
 
 class TestFmtCount:
@@ -73,6 +74,22 @@ class TestConfigCommands:
 
         assert result.exit_code == 0
         assert "Retention" in result.output
+
+    @pytest.mark.parametrize(
+        ("host", "shown"),
+        [
+            (Platform(arch="amd64", os="macos", macos_major=13), True),
+            (Platform(arch="arm64", os="macos", macos_major=15), False),
+            (Platform(arch="amd64", os="linux"), False),
+        ],
+    )
+    def test_show_lists_intel_settings_only_on_intel_macos(
+        self, run, monkeypatch, host, shown
+    ) -> None:
+        """Test that the Intel section, irrelevant elsewhere, is Intel-Mac only."""
+        monkeypatch.setattr("brewery.core.host.current_platform", lambda: host)
+
+        assert ("Intel" in run(["config", "show"]).output) is shown
 
     def test_path_prints_the_config_file_location(self, run) -> None:
         """Test that `config path` emits a bare path for piping into an editor."""

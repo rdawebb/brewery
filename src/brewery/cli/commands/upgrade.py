@@ -16,6 +16,7 @@ from brewery.cli.context import (
 )
 from brewery.cli.error_formatting import CommandFailed, command_error
 from brewery.cli.output import (
+    confirm_builds,
     confirm_or_cancel,
     pkg_line,
     print_advisories,
@@ -27,7 +28,12 @@ from brewery.cli.output import (
 from brewery.cli.progress import make_reporter
 from brewery.core.errors import PinnedPackageWarning
 from brewery.core.models import Notes, Package, PackageKind
-from brewery.services.upgrade import upgrade_packages
+from brewery.providers.pipeline import pending_bottles
+from brewery.services.upgrade import (
+    select_upgrade,
+    upgrade_builds,
+    upgrade_packages,
+)
 
 
 @app.command(aliases=["u", "up"])
@@ -60,13 +66,31 @@ def upgrade(
     """
     kind: PackageKind | None = kind_from_flags(formula, cask)
 
-    with _repository() as repo:
+    with _repository(fresh=True) as repo:
         if yes:
             sys.stdout.write("\n")
+            # Selected now, so the preview re-checks the bottle repo
+            selected = select_upgrade(repo, names, kind, greedy)
+            builds = upgrade_builds(repo, selected[0])
 
         elif names:
+            # The outdated formulae linked to the named ones go too
+            selected = select_upgrade(repo, names, kind, greedy)
+            targets = selected[0]
+            typed = {repo.catalog.resolve_alias(n) for n in names}
+            extras = [p for p in targets if p.name not in typed]
+
+            if extras:
+                print_result(
+                    f"\n• Would also upgrade {len(extras)} package(s)\n",
+                    (f"{p.name} → {p.metadata.get('latest_version')}" for p in extras),
+                    style="bold yellow",
+                )
+
             if not confirm_or_cancel(f"Upgrade: {', '.join(names)}?", yes=False):
                 return
+
+            builds = upgrade_builds(repo, targets)
 
         else:
             outdated: list[Package] = repo.get_outdated(greedy=greedy)
@@ -88,8 +112,15 @@ def upgrade(
             ):
                 return
 
+            selected = select_upgrade(repo, None, kind, greedy)
+            builds = upgrade_builds(repo, selected[0])
+
+        build, hold = confirm_builds(
+            builds, pending_bottles(builds, catalog=repo.catalog), yes=yes
+        )
         reporter = make_reporter(console)
         caveats: Notes = []
+
         try:
             with sudo_prompts(reporter):
                 upgraded, current, advisories, failures = run_async(
@@ -100,6 +131,9 @@ def upgrade(
                         greedy=greedy,
                         progress=reporter,
                         caveats=caveats,
+                        build=build,
+                        hold=hold,
+                        selected=selected,
                     )
                 )
 
@@ -128,7 +162,7 @@ def upgrade(
                 line_style="dim",
             )
 
-        print_failures(f"\n✗ {len(failures)} failed:", failures)
+        print_failures(f"✗ {len(failures)} failed:\n", failures)
 
         print_caveats(caveats)
 

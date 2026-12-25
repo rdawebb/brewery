@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import orjson
+import msgspec
 
 from brewery.providers.retention import (
     _stamp_path,
@@ -34,7 +34,7 @@ def _install(cellar, name, version, *, time, replaced_at=None, nbytes=0) -> Path
     """
     keg = cellar / name / version
     (keg / "bin").mkdir(parents=True)
-    (keg / "INSTALL_RECEIPT.json").write_bytes(orjson.dumps({"time": time}))
+    (keg / "INSTALL_RECEIPT.json").write_bytes(msgspec.json.encode({"time": time}))
     if nbytes:
         (keg / "bin" / "blob").write_bytes(b"\0" * nbytes)
 

@@ -108,43 +108,58 @@ def setup(
 
 
 @contextmanager
-def _repository() -> Generator[Repository]:
+def _repository(*, fresh: bool = False) -> Generator[Repository]:
     """Yield a repository instance and close it on exit.
 
     Populates the catalog first if it is empty, which happens on a first run and
     after a schema-version rebuild.
+
+    Args:
+        fresh: Also refresh a catalog older than the refresh interval.
 
     Yields:
         The repository instance.
     """
     repo = Repository()
     try:
-        _ensure_catalog_populated(repo)
+        _ensure_catalog_populated(repo, fresh=fresh)
         yield repo
 
     finally:
         repo.close()
 
 
-def _ensure_catalog_populated(repo: Repository) -> None:
-    """Refresh the catalog in the foreground when it holds no formulae.
+def _ensure_catalog_populated(repo: Repository, *, fresh: bool = False) -> None:
+    """Refresh the catalog in the foreground when it is empty, or stale if `fresh`.
 
     Args:
         repo: The repository whose catalog to check and populate.
+        fresh: Also refresh a catalog older than the refresh interval.
     """
-    if not repo.catalog.is_empty():
-        return
+    if repo.catalog.is_empty():
+        message = "Building the package catalog..."
+
+    else:
+        if not fresh:
+            return
+
+        from brewery.daemon.catalog_refresh import is_stale
+
+        if not is_stale(repo.catalog):
+            return
+
+        message = "Refreshing the package catalog..."
 
     from brewery.cli.output import spinner
     from brewery.daemon.catalog_refresh import refresh_catalog
 
     try:
-        with spinner("Building the package catalog..."):
+        with spinner(message):
             run_async(coro=refresh_catalog(catalog=repo.catalog))
 
-    # Bootstrapping is best-effort: the command still runs on an empty catalog
+    # Best-effort: the command still runs on the catalog it has
     except Exception as e:  # noqa: BLE001
-        log.warning(event="catalog_bootstrap_failed", error=str(e))
+        log.warning(event="catalog_foreground_refresh_failed", error=str(e))
 
 
 def run_async(coro: Coroutine) -> Any:

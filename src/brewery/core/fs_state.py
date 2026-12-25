@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
-import orjson
+import msgspec
 
 from brewery.core.config import BreweryENV, get_brewery_env
 from brewery.core.logging import BreweryLogger, get_logger
@@ -365,12 +365,12 @@ def _read_receipt(path: Path) -> dict | None:
         The parsed receipt dict, or None if missing or unreadable.
     """
     try:
-        data = orjson.loads(path.read_bytes())
+        data = msgspec.json.decode(path.read_bytes())
 
     except FileNotFoundError:
         return None
 
-    except (OSError, orjson.JSONDecodeError) as e:
+    except (OSError, msgspec.DecodeError) as e:
         log.warning(event="receipt_unreadable", path=str(path), error=str(e))
         return None
 

@@ -16,6 +16,7 @@ from brewery.cli.context import (
 )
 from brewery.cli.error_formatting import CommandFailed, command_error
 from brewery.cli.output import (
+    confirm_builds,
     confirm_or_cancel,
     pkg_line,
     print_caveats,
@@ -26,7 +27,8 @@ from brewery.cli.output import (
 from brewery.cli.progress import make_reporter
 from brewery.core.errors import AlreadyInstalledWarning
 from brewery.core.models import Notes, PackageKind
-from brewery.services.install import install_packages
+from brewery.providers.pipeline import pending_bottles
+from brewery.services.install import install_extras, install_packages
 
 
 @app.command(aliases=["add"])
@@ -53,19 +55,45 @@ def install(
     target: PackageKind | None = kind_from_flags(formula, cask)
     label = f"{target.value}: " if target else ""
 
-    if not confirm_or_cancel(
-        f"Install {label}{', '.join(names)}?", yes=yes, default=True
-    ):
-        return
+    with _repository(fresh=True) as repo:
+        extras, upgrades, builds = install_extras(repo, names, target)
 
-    with _repository() as repo:
+        if extras and not yes:
+            print_result(
+                f"\n• Would also install {len(extras)} package(s)\n",
+                extras,
+                style="bold yellow",
+            )
+
+        if upgrades and not yes:
+            print_result(
+                f"\n• Would also upgrade {len(upgrades)} package(s)\n",
+                (f"{p.name} → {p.metadata.get('latest_version')}" for p in upgrades),
+                style="bold yellow",
+            )
+
+        if not confirm_or_cancel(
+            f"Install {label}{', '.join(names)}?", yes=yes, default=True
+        ):
+            return
+
+        build, hold = confirm_builds(
+            builds, pending_bottles(builds, catalog=repo.catalog), yes=yes
+        )
         reporter = make_reporter(console)
         caveats: Notes = []
+
         try:
             with sudo_prompts(reporter):
                 installed, failures = run_async(
                     coro=install_packages(
-                        repo, names, target, progress=reporter, caveats=caveats
+                        repo,
+                        names,
+                        target,
+                        progress=reporter,
+                        caveats=caveats,
+                        build=build,
+                        hold=hold,
                     )
                 )
 

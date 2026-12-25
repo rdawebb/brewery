@@ -1,6 +1,5 @@
 """Install + upgrade orchestration: resolve the runtime closure, fetch bottles + manifests
-concurrently, and run the native pipeline in dependency order with per-formula
-brew fallback.
+concurrently, and run the native pipeline in dependency order with per-formula brew fallback.
 """
 
 from __future__ import annotations
@@ -13,11 +12,12 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
-from graphlib import TopologicalSorter
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from brewery.core.catalog.parser import platform_tag
+from brewery.core.deps import runtime_closure
 from brewery.core.errors import (
     CellarError,
     DownloadError,
@@ -31,11 +31,13 @@ from brewery.core.host import current_platform
 from brewery.core.locks import formula_lock
 from brewery.core.logging import BreweryLogger, get_logger
 from brewery.core.version import PkgVersion
+from brewery.providers import cask_steps
 from brewery.providers.bottle_config import install_etc_var
 from brewery.providers.cellar import install_to_cellar, rmtree
 from brewery.providers.downloader import BottleRef, ProgressCb
 from brewery.providers.extractor import extract_bottle
 from brewery.providers.linker import link_keg, unlink_keg
+from brewery.providers.linux_runtime import RUNTIME_FORMULAE, set_up_linux_runtime
 from brewery.providers.manifest import BottleTabInfo
 from brewery.providers.receipt import (
     RuntimeDependency,
@@ -94,6 +96,11 @@ class FormulaRowP(Protocol):
         ...
 
     @property
+    def post_install_steps(self) -> Any | None:
+        """The formula's declarative post-install steps, if any."""
+        ...
+
+    @property
     def bottle_url(self) -> str | None:
         """The bottle download URL, or None when no bottle exists here."""
         ...
@@ -111,6 +118,11 @@ class FormulaRowP(Protocol):
     @property
     def bottle_rebuild(self) -> int:
         """The bottle's rebuild counter."""
+        ...
+
+    @property
+    def repo_bottle(self) -> bool:
+        """Whether the bottle is the bottle repo's, as core has none for this host."""
         ...
 
 
@@ -147,6 +159,17 @@ class CatalogPort(Protocol):
 
         Returns:
             The formula row if found, else None.
+        """
+        ...
+
+    def build_deps(self, name: str) -> list[str]:
+        """Direct *build* dependency names (deps WHERE kind='build').
+
+        Args:
+            name: The canonical formula name.
+
+        Returns:
+            The names of its direct build dependencies.
         """
         ...
 
@@ -265,6 +288,29 @@ class BrewPort(Protocol):
         """
         ...
 
+    async def fetch_source(self, name: str) -> bool:
+        """Download a formula's sources, ready for a build.
+
+        Args:
+            name: The name of the formula to fetch.
+
+        Returns:
+            True if the fetch was successful, False otherwise.
+        """
+        ...
+
+    async def build(self, name: str, *, upgrade: bool) -> bool:
+        """Build a formula from source.
+
+        Args:
+            name: The name of the formula to build.
+            upgrade: Whether this replaces an installed version.
+
+        Returns:
+            True if the build was successful, False otherwise.
+        """
+        ...
+
 
 class ProgressPort(Protocol):
     """Sink for install/upgrade progress events (UI-agnostic).
@@ -286,9 +332,10 @@ class ProgressPort(Protocol):
     ) -> None:
         """Report progress for `name` at `stage`.
 
-        Stages are "download", "install" (the native pour) and "brew" (handed to
-        the brew fallback); for the download stage, `done`/`total` are byte
-        counts (total may be None when the server sent no Content-Length).
+        Stages are "download", "install" (the native pour), "brew" (handed to
+        the brew fallback) and "build" (brew building from source); for the
+        download stage, `done`/`total` are byte counts (total may be None when
+        the server sent no Content-Length).
         """
         ...
 
@@ -325,6 +372,8 @@ class _NullProgress:
 
 NULL_PROGRESS: ProgressPort = _NullProgress()
 
+BUILD_CMD = "brewery config set intel.build_from_source"
+
 
 @dataclass(frozen=True)
 class InstallConfig:
@@ -334,6 +383,11 @@ class InstallConfig:
     repository: Path
     api_path: str  # source.path in the receipt, e.g. <cache>/api/formula.jws.json
     staging_root: Path | None = None  # Defaults to <prefix>/var/homebrew/.staging
+    build_from_source: bool = False  # Build when no bottle can be poured
+    # The note's hint for an unbottled formula when building is off
+    build_hint: str = f"to build from source: {BUILD_CMD} prompt/always"
+    # Unbottled formulae to defer, as the bottle repo will likely provide it soon
+    hold: frozenset[str] = frozenset()
 
     @property
     def cellar(self) -> Path:
@@ -361,6 +415,7 @@ class Outcome(Enum):
     BREW_INSTALL = "brew_install"  # Native failed -> brew installed
     BREW_LINK = "brew_link"  # Installed natively, brew did the linking
     BREW_UPGRADE = "brew_upgrade"  # Upgraded via brew
+    BREW_BUILD = "brew_build"  # No bottle to pour -> brew built from source
     INSTALLED_UNLINKED = (
         "installed_unlinked"  # Installed, neither we nor brew could link
     )
@@ -373,6 +428,7 @@ _INSTALLED = {
     Outcome.NATIVE_KEG_ONLY,
     Outcome.BREW_INSTALL,
     Outcome.BREW_LINK,
+    Outcome.BREW_BUILD,
     Outcome.INSTALLED_UNLINKED,
 }
 
@@ -463,6 +519,39 @@ def _bottle_ref(name: str, fr: FormulaRowP | None) -> BottleRef | None:
     return BottleRef(name, fr.bottle_url, fr.bottle_sha256)
 
 
+def with_build_deps(
+    names: Iterable[str], catalog: CatalogPort
+) -> tuple[set[str], set[str]]:
+    """`names` plus what their source builds need poured first.
+
+    A formula with no bottle builds, so its missing build deps and their runtime
+    closure join; any of those with no bottle builds too, so the walk repeats.
+
+    Args:
+        names: Canonical names of the formulae a run would pour or build.
+        catalog: The catalog, for bottles, deps and installed state.
+
+    Returns:
+        Tuple of (`names` and the build deps they add, the names that build).
+    """
+    todo, builds = set(names), set[str]()
+    while new := {
+        n
+        for n in todo - builds
+        if (fr := catalog.get_formula(n)) and not _bottle_ref(n, fr)
+    }:
+        builds |= new
+        needs = runtime_closure(
+            (d for n in new for d in catalog.build_deps(n)),
+            catalog.runtime_deps,
+            catalog.resolve_alias,
+            include_roots=True,
+        )
+        todo |= {d for d in needs if not catalog.is_satisfied(d)}
+
+    return todo, builds
+
+
 @dataclass
 class _NativeResult:
     """Result of the in-thread native pipeline for one formula."""
@@ -508,21 +597,36 @@ class Orchestrator:
         self.progress = progress or NULL_PROGRESS
         self._install_sem = asyncio.Semaphore(install_concurrency)
         self._tab_sem = asyncio.Semaphore(tab_concurrency)
+        # Apart from `_install_sem`, so an hours-long build never holds a pour's
+        # slot; one at a time, as each build already runs make on every core
+        self._build_sem = asyncio.Semaphore(1)
 
-    async def install(self, requested: list[str]) -> InstallReport:
+    async def install(
+        self,
+        requested: list[str],
+        old_kegs: dict[str, Path] | None = None,
+        deps: Iterable[str] = (),
+    ) -> InstallReport:
         """Installs the requested formulae.
 
         Args:
             requested: The list of requested formulae.
+            old_kegs: Installed formulae to upgrade in the same run (outdated deps
+                of the requested ones, and their outdated links) -> current keg.
+            deps: Formulae to install as dependencies, not on request: a cask's
+                `depends_on formula`.
 
         Returns:
             InstallReport: The report on the installation outcome.
         """
         req = {self.catalog.resolve_alias(n) for n in requested}
-        closure = self._closure(req, include_roots=True)
-        to_install = {n for n in closure if not self.catalog.is_satisfied(n)}
+        old_kegs = old_kegs or {}
+        closure = self._closure([*req, *deps, *old_kegs], include_roots=True)
+        to_install = {
+            n for n in closure if n in old_kegs or not self.catalog.is_satisfied(n)
+        }
 
-        return await self._run_pipeline(to_install, req)
+        return await self._run_pipeline(to_install, req, old_kegs)
 
     async def upgrade(
         self, requested: list[str], old_kegs: dict[str, Path]
@@ -565,26 +669,74 @@ class Orchestrator:
 
         Returns:
             The InstallReport.
+
+        Raises:
+            CellarError: If a Linux host has no dynamic linker for the prefix to use.
         """
         report = InstallReport()
         if not to_install:
             return report
 
+        await self._set_up_runtime()  # First, as post-install steps run poured tools
+
+        # Each build waits for its build deps, poured first; with building off/declined,
+        # or the formula held, an unbottled formula is doomed, so nothing joins
+        hold = self.cfg.hold
+        builds: set[str] = set()
+
+        if self.cfg.build_from_source:
+            todo, builds = with_build_deps(to_install - hold, self.catalog)
+            to_install = todo | (to_install & hold)
+
         self.progress.begin(len(to_install))
 
-        graph = {
+        runtime = {
             n: {d for d in self.catalog.runtime_deps(n) if d in to_install}
             for n in to_install
         }
+        graph = {
+            n: runtime[n] | {d for d in self.catalog.build_deps(n) if d in to_install}
+            if n in builds
+            else runtime[n]
+            for n in to_install
+        }
+
+        # A build dep needing what it builds can't go first; brew installs build
+        # deps itself, so drop the build edges rather than fail the run
+        ts: TopologicalSorter = TopologicalSorter(graph)
+        try:
+            ts.prepare()
+
+        except CycleError as exc:
+            log.warning(event="build_dep_cycle", cycle=exc.args[1])
+            graph = runtime
+            ts = TopologicalSorter(graph)
+            ts.prepare()
+
         formulae = {n: self.catalog.get_formula(n) for n in to_install}
+
+        # Skip everything depending, directly or not, on an unbottled formula that
+        # won't be built (held, or source builds off)
+        dependents = {n: [m for m in graph if n in graph[m]] for n in graph}
+        doomed = runtime_closure(
+            (
+                n
+                for n, fr in formulae.items()
+                if fr
+                and not _bottle_ref(n, fr)
+                and (n in hold or not self.cfg.build_from_source)
+            ),
+            dependents.__getitem__,
+            str,
+            include_roots=False,
+        )
 
         # Start every download up front; installs gate on each one individually
         fetch: dict[str, asyncio.Task] = {
-            n: asyncio.create_task(self._fetch(n, formulae[n])) for n in to_install
+            n: asyncio.create_task(self._fetch(n, formulae[n]))
+            for n in to_install - doomed
         }
 
-        ts: TopologicalSorter = TopologicalSorter(graph)
-        ts.prepare()
         pending: dict[asyncio.Task, str] = {}
 
         try:
@@ -592,7 +744,13 @@ class Orchestrator:
                 for name in ts.get_ready():
                     task = asyncio.create_task(
                         self._install_one(
-                            name, formulae[name], fetch, req, report, old_kegs
+                            name,
+                            formulae[name],
+                            graph[name],
+                            fetch,
+                            req,
+                            report,
+                            old_kegs,
                         )
                     )
                     pending[task] = name
@@ -609,6 +767,8 @@ class Orchestrator:
                     # An unexpected error degrades this formula to FAILED
                     try:
                         outcome = task.result()
+                        if name in RUNTIME_FORMULAE:
+                            await self._set_up_runtime()
 
                     except asyncio.CancelledError:
                         raise
@@ -641,35 +801,34 @@ class Orchestrator:
 
         return report
 
+    async def _set_up_runtime(self) -> None:
+        """Set up the prefix's Linux runtime, continuing without if unwritable.
+
+        Raises:
+            CellarError: If the prefix has no dynamic linker to use.
+        """
+        try:
+            await asyncio.to_thread(set_up_linux_runtime, self.cfg.prefix)
+
+        except OSError as exc:  # The pours fail on it too, and fall back to brew
+            log.warning(event="linux_runtime_failed", error=str(exc))
+
     def _closure(self, names: Iterable[str], *, include_roots: bool) -> set[str]:
-        """The transitive runtime-dependency closure of `names`.
+        """The transitive runtime-dependency closure of `names`; see `runtime_closure`.
 
         Args:
             names: The formula names to walk from; aliases are resolved.
-            include_roots: Whether the roots themselves are part of the result.
-                When False a root still appears if it is genuinely its own
-                transitive dependency.
+            include_roots: Whether `names` themselves are part of the result.
 
         Returns:
             The set of canonical names in the closure.
         """
-        roots = [self.catalog.resolve_alias(n) for n in names]
-        stack = (
-            list(roots)
-            if include_roots
-            else [d for r in roots for d in self.catalog.runtime_deps(r)]
+        return runtime_closure(
+            names,
+            self.catalog.runtime_deps,
+            self.catalog.resolve_alias,
+            include_roots=include_roots,
         )
-
-        seen: set[str] = set()
-        while stack:
-            name = self.catalog.resolve_alias(stack.pop())
-            if name in seen:
-                continue
-
-            seen.add(name)
-            stack.extend(self.catalog.runtime_deps(name))
-
-        return seen
 
     def _runtime_dep_entries(self, name: str) -> list[RuntimeDependency]:
         """Receipt `runtime_dependencies` built from the installed closure.
@@ -775,6 +934,7 @@ class Orchestrator:
         self,
         name: str,
         fr: FormulaRowP | None,
+        deps: set[str],
         fetch: dict[str, asyncio.Task],
         requested: set[str],
         report: InstallReport,
@@ -785,6 +945,7 @@ class Orchestrator:
         Args:
             name: The name of the formula.
             fr: The formula row information.
+            deps: Its deps in this run: runtime, and build ones if it builds.
             fetch: The fetch tasks for the formula.
             requested: The set of requested formulae.
             report: The InstallReport.
@@ -796,8 +957,7 @@ class Orchestrator:
         outcomes = report.outcomes
         old = (old_kegs or {}).get(name)
 
-        # Skip if any runtime dep failed outright
-        deps = self.catalog.runtime_deps(name)
+        # Skip if any dep failed outright
         failed_deps = [
             d
             for d in deps
@@ -805,7 +965,8 @@ class Orchestrator:
         ]
 
         if failed_deps:
-            fetch[name].cancel()
+            if (task := fetch.get(name)) is not None:  # Never started if doomed
+                task.cancel()
             report.add_note(
                 name, f"dependency failed: {', '.join(sorted(failed_deps))}"
             )
@@ -814,16 +975,15 @@ class Orchestrator:
 
         bottle_path, tab, bottle_error, tab_error = await fetch[name]
 
-        # Nothing is bottled for this host; falling back would fail as well, so
-        # fail with the one command that would work
+        # Nothing is bottled for this host, so only a source build can install it
         if fr is not None and _bottle_ref(name, fr) is None:
-            report.add_note(
+            return await self._build(
                 name,
-                f"no bottle for {_host_tag()} - build from source: "
-                f"brew install --build-from-source {name}",
+                f"no bottle for {_host_tag()}",
+                report,
+                upgrade=old is not None,
+                prompted=True,
             )
-
-            return Outcome.FAILED
 
         # No bottle file, no tab, or unknown formula -> brew owns this one
         if fr is None or bottle_path is None or tab is None:
@@ -834,6 +994,11 @@ class Orchestrator:
                 if bottle_path is None
                 else f"manifest tab unavailable: {tab_error}"
             )
+
+            # brew has no bottle of its own to pour for a repo bottle
+            if fr is not None and fr.repo_bottle:
+                return await self._build(name, reason, report, upgrade=old is not None)
+
             report.add_note(name, f"{reason} -> brew")
 
             return await self._brew_pour(name, upgrade=old is not None)
@@ -870,7 +1035,7 @@ class Orchestrator:
             except asyncio.CancelledError:
                 result = await pour
                 if result.stage is None and fr.post_install:
-                    await self.brew.post_install(name)
+                    await self._post_install(name, fr, result.dest, report)
 
                 elif result.stage == "link":
                     await self.brew.link(name)
@@ -888,7 +1053,7 @@ class Orchestrator:
 
         if result.stage is None:
             if fr.post_install:
-                await self.brew.post_install(name)  # Best-effort hook
+                await self._post_install(name, fr, result.dest, report)
 
             return Outcome.NATIVE_KEG_ONLY if fr.keg_only else Outcome.NATIVE
 
@@ -903,9 +1068,109 @@ class Orchestrator:
             return Outcome.INSTALLED_UNLINKED
 
         # An install-stage failure -> brew pours this formula
-        report.add_note(name, f"install stage: {result.error}")
+        reason = f"install stage: {result.error}"
+        if fr.repo_bottle:
+            return await self._build(name, reason, report, upgrade=old is not None)
+
+        report.add_note(name, reason)
 
         return await self._brew_pour(name, upgrade=old is not None)
+
+    async def _post_install(
+        self, name: str, fr: FormulaRowP, keg: Path | None, report: InstallReport
+    ) -> None:
+        """Natively run a formula's post-install hook when every step is known.
+
+        Best effort, same as brew: a step that fails is a note, not a failed install;
+        anything the interpreter can't run falls back to `brew postinstall`.
+
+        Args:
+            name: The name of the formula.
+            fr: The formula row information.
+            keg: The keg just poured.
+            report: The InstallReport notes go to.
+        """
+        steps = fr.post_install_steps
+        if keg is None or not steps:
+            await self.brew.post_install(name)
+            return
+
+        with tempfile.TemporaryDirectory(
+            prefix=f"{name}-postinstall-", ignore_cleanup_errors=True
+        ) as home:
+            ctx = cask_steps.formula_context(
+                name, fr.version, keg, self.cfg.prefix, self.cfg.cellar, home=Path(home)
+            )
+            if reason := cask_steps.formula_unsupported(steps, ctx):
+                log.info(event="post_install_to_brew", formula=name, reason=reason)
+                await self.brew.post_install(name)
+                return
+
+            try:
+                await asyncio.to_thread(cask_steps.run_steps, steps, ctx)
+
+            except CellarError as exc:
+                report.add_note(name, f"post_install: {exc}")
+
+        for note in ctx.notes:
+            report.add_note(name, note)
+
+    async def _build(
+        self,
+        name: str,
+        reason: str,
+        report: InstallReport,
+        *,
+        upgrade: bool,
+        prompted: bool = False,
+    ) -> Outcome:
+        """Build from source when `build_from_source` allows, else fail.
+
+        Args:
+            name: The name of the formula.
+            reason: Why no bottle can be poured.
+            report: The InstallReport the note goes to.
+            upgrade: Whether this is an upgrade operation.
+            prompted: Whether this operation was prompted up front, and so the note
+                takes `build_hint`.
+
+        Returns:
+            BREW_BUILD, or FAILED when the build is off, held or fails.
+        """
+        if name in self.cfg.hold:
+            report.add_note(
+                name,
+                f"{reason} - the bottle repo's is on its way: run this again later, "
+                "or without --yes to build it now",
+            )
+
+            return Outcome.FAILED
+
+        if not self.cfg.build_from_source:
+            hint = (
+                self.cfg.build_hint
+                if prompted
+                else f"to build from source: {BUILD_CMD} always"
+            )
+            report.add_note(name, f"{reason} - {hint}")
+
+            return Outcome.FAILED
+
+        report.add_note(
+            name,
+            f"{reason} -> building from source (log: ~/Library/Logs/Homebrew/{name}/)",
+        )
+
+        # Overlaps build slot; best effort, since the build fetches anything still missing
+        self.progress.update(name, "download")
+        if not await self.brew.fetch_source(name):
+            log.warning(event="source_fetch_failed", formula=name)
+
+        async with self._build_sem:
+            self.progress.update(name, "build")
+            ok = await self.brew.build(name, upgrade=upgrade)
+
+        return Outcome.BREW_BUILD if ok else Outcome.FAILED
 
     async def _brew_pour(self, name: str, *, upgrade: bool) -> Outcome:
         """Brew fallback: `brew upgrade` for an upgrade target, else `brew install`.

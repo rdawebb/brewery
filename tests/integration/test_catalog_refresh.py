@@ -6,15 +6,31 @@ from pathlib import Path
 from typing import Self
 
 import httpx2
-import orjson
+import msgspec
 import pytest
 from _mocks import both_feeds, not_modified, ok
 
 from brewery.core.catalog import api
+from brewery.core.host import Platform
 from brewery.daemon import catalog_refresh as cr
 from brewery.daemon.catalog_refresh import refresh_catalog
 from brewery.providers import retention
 from brewery.services import cleanup as cleanup_service
+
+_INTEL = Platform(arch="amd64", os="macos", macos_major=15)
+_REPO_FEED = api.repo_feed("https://rdawebb.github.io/brewery-bottles")
+
+
+@pytest.fixture(autouse=True)
+def _apple_silicon(monkeypatch) -> None:
+    """Pin the host off Intel, so only the upstream feeds refresh by default.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(
+        cr, "current_platform", lambda: Platform("arm64", "macos", macos_major=15)
+    )
 
 
 async def _noop(*args, **kwargs) -> None:
@@ -38,7 +54,7 @@ def _formula_body(fixture_text) -> bytes:
     Returns:
         The raw top-level list of formulae.
     """
-    return orjson.dumps(orjson.loads(fixture_text["formula"])["formulae"])
+    return msgspec.json.encode(msgspec.json.decode(fixture_text["formula"])["formulae"])
 
 
 def _cask_body(fixture_text) -> bytes:
@@ -50,7 +66,7 @@ def _cask_body(fixture_text) -> bytes:
     Returns:
         The raw top-level list of casks.
     """
-    return orjson.dumps(orjson.loads(fixture_text["cask"])["casks"])
+    return msgspec.json.encode(msgspec.json.decode(fixture_text["cask"])["casks"])
 
 
 class TestRefreshLoads:
@@ -177,6 +193,127 @@ class TestConditionalRequests:
 
         # 304 path preserves the stored ETag rather than clearing it
         assert empty_catalog.get_meta("formula_etag") == '"f1"'
+
+
+class TestRepoIndex:
+    """Tests for refreshing the bottle repo's index on Intel macOS."""
+
+    @pytest.fixture(autouse=True)
+    def _intel(self, monkeypatch) -> None:
+        """Pin the host to Intel macOS, where the repo index is refreshed.
+
+        Args:
+            monkeypatch: Pytest monkeypatch fixture.
+        """
+        monkeypatch.setattr(cr, "current_platform", lambda: _INTEL)
+
+    @staticmethod
+    def _client(http_client, fixture_text, repo_resp):
+        """A client serving both upstream feeds unchanged plus the repo index.
+
+        Args:
+            http_client: The MockHTTPClient factory.
+            fixture_text: The fixture text data.
+            repo_resp: The response for the repo index.
+
+        Returns:
+            The client.
+        """
+        return http_client(
+            both_feeds(not_modified(), not_modified()) | {_REPO_FEED.url: repo_resp}
+        )
+
+    async def test_changed_index_loads_rows_and_validators(
+        self, empty_catalog, fixture_text, http_client
+    ) -> None:
+        """Test that a 200 loads the index as repo bottles, not as casks."""
+        body = fixture_text["index"].encode()
+        client = self._client(http_client, fixture_text, ok(body, ETag='"i1"'))
+
+        await refresh_catalog(empty_catalog, client=client)
+
+        rows = empty_catalog._conn.execute("SELECT name FROM repo_bottle").fetchall()
+        assert sorted(r["name"] for r in rows) == ["cmake", "openssl@4"]
+        assert empty_catalog.get_meta("bottles_etag") == '"i1"'
+        assert empty_catalog.get_cask("cmake") is None
+
+    async def test_not_modified_keeps_rows_and_sends_the_etag(
+        self, empty_catalog, fixture_text, http_client
+    ) -> None:
+        """Test that a 304 on the next refresh leaves the loaded bottles intact."""
+        body = fixture_text["index"].encode()
+        await refresh_catalog(
+            empty_catalog,
+            client=self._client(http_client, fixture_text, ok(body, ETag='"i1"')),
+        )
+
+        second = self._client(http_client, fixture_text, not_modified())
+        await refresh_catalog(empty_catalog, client=second)
+
+        sent = next(h for url, h in second.requests if url == _REPO_FEED.url)
+        assert sent.get("If-None-Match") == '"i1"'
+        count = empty_catalog._conn.execute("SELECT COUNT(*) FROM repo_bottle")
+        assert count.fetchone()[0] == 2
+
+    async def test_blank_repo_url_skips_the_index(
+        self, empty_catalog, fixture_text, http_client, monkeypatch
+    ) -> None:
+        """Test that turning the repo off means no request for its index."""
+        monkeypatch.setenv("BREWERY_CONFIG_HOME", str(empty_catalog.db_path.parent))
+        from brewery.core.settings import write_setting
+
+        write_setting("bottles.repo_url", "")
+        client = http_client(both_feeds(not_modified(), not_modified()))
+
+        await refresh_catalog(empty_catalog, client=client)
+
+        assert _REPO_FEED.url not in [url for url, _ in client.requests]
+
+    async def test_toggling_the_repo_reparses_the_formula_feed(
+        self, empty_catalog, fixture_text, http_client, monkeypatch
+    ) -> None:
+        """Test that turning the repo off or on refetches formulae in full, once.
+
+        Their deps depend on it, so a 304 would keep the wrong ones.
+        """
+        from brewery.core.catalog import parser
+        from brewery.core.settings import write_setting
+
+        monkeypatch.setenv("BREWERY_CONFIG_HOME", str(empty_catalog.db_path.parent))
+        obj = msgspec.json.decode(_formula_body(fixture_text))[0] | {
+            "name": "needs-sqlite",
+            "dependencies": [],
+            "uses_from_macos": ["sqlite"],
+            "uses_from_macos_bounds": [{"since": "tahoe"}],
+            "bottle": {},
+            "variations": {},
+        }
+        monkeypatch.setattr(
+            parser, "current_platform", lambda: Platform("amd64", "macos", 26)
+        )
+
+        async def refresh() -> str | None:
+            """Refresh, and return the ETag sent for the formula feed."""
+            client = http_client(
+                both_feeds(ok(msgspec.json.encode([obj]), ETag='"f1"'), not_modified())
+                | {_REPO_FEED.url: not_modified()}
+            )
+            await refresh_catalog(empty_catalog, client=client)
+            sent = next(h for url, h in client.requests if url == api.FORMULA_FEED.url)
+            return sent.get("If-None-Match")
+
+        await refresh()
+        for url, deps in (
+            ("", []),
+            ("https://rdawebb.github.io/brewery-bottles", ["sqlite"]),
+        ):
+            assert not cr.is_stale(empty_catalog)
+            write_setting("bottles.repo_url", url)
+            assert cr.is_stale(empty_catalog)
+
+            assert await refresh() is None
+            assert list(empty_catalog.runtime_deps("needs-sqlite")) == deps
+            assert await refresh() == '"f1"'
 
 
 class TestErrorHandling:
@@ -443,7 +580,7 @@ class TestMain:
     def test_unexpected_failure_is_logged_not_raised(self, monkeypatch) -> None:
         """Tests that a non-fetch error cannot crash the daemon into launchd throttling.
 
-        A sqlite lock or orjson parse error previously escaped main() as a
+        A sqlite lock or JSON parse error previously escaped main() as a
         traceback and a non-zero exit.
         """
 
@@ -478,3 +615,22 @@ class TestMain:
 
         with pytest.raises(KeyboardInterrupt):
             cr.main()
+
+
+class TestIsStale:
+    """Tests the age check install and upgrade refresh on."""
+
+    def test_a_feed_unchecked_within_the_interval_is_stale(self, empty_catalog) -> None:
+        """Test that a missing or old fetch stamp on any feed makes it stale."""
+        assert cr.is_stale(empty_catalog)  # Never fetched
+
+        for feed in api.FEEDS:
+            api.store_validators(
+                empty_catalog, api.FetchResult(feed, False, None, None, None)
+            )
+        assert not cr.is_stale(empty_catalog)
+
+        empty_catalog.set_meta(
+            api.CASK_FEED.fetched_at_key, "2000-01-01T00:00:00+00:00"
+        )
+        assert cr.is_stale(empty_catalog)

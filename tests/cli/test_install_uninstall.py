@@ -47,7 +47,15 @@ def installs(monkeypatch):
         calls: list[dict] = []
 
         async def _install(repo, names, kind, *, progress=None, **kwargs):
-            calls.append({"names": names, "kind": kind, "progress": progress})
+            calls.append(
+                {
+                    "names": names,
+                    "kind": kind,
+                    "progress": progress,
+                    "build": kwargs.get("build"),
+                    "hold": kwargs.get("hold"),
+                }
+            )
             kwargs["caveats"].extend(caveats)  # Kept even by a run that then fails
             if raises is not None:
                 raise raises
@@ -144,6 +152,108 @@ class TestInstall:
         assert result.exit_code == 0
         assert calls == []
         assert "Cancelled" in result.output
+
+    def test_the_prompt_lists_the_deps_it_would_add_or_upgrade(
+        self, run, installs, monkeypatch
+    ) -> None:
+        """Test that the missing deps an install pulls in are shown before asking."""
+        installs(installed=[_pkg("wget")])
+        upgrades = [_pkg("openssl@3")]
+        upgrades[0].metadata["latest_version"] = "3.6.1"
+        monkeypatch.setattr(
+            install_mod,
+            "install_extras",
+            lambda repo, names, kind: (["libidn2"], upgrades, {}),
+        )
+
+        result = run(["install", "wget"], input="y\n")
+
+        assert "Would also install 1 package(s)" in result.output
+        assert "Would also upgrade 1 package(s)" in result.output
+        assert "openssl@3 → 3.6.1" in result.output
+        assert result.output.index("libidn2") < result.output.index("Install wget?")
+
+    @pytest.mark.parametrize(("answer", "build"), [("y\n", True), ("n\n", False)])
+    def test_source_builds_are_confirmed_once_after_the_install(
+        self, run, installs, monkeypatch, answer, build
+    ) -> None:
+        """Test that the unbottled formulae are listed and asked about; no still installs."""
+        calls = installs(installed=[_pkg("wget")])
+        monkeypatch.setattr(
+            install_mod,
+            "install_extras",
+            lambda repo, names, kind: (
+                ["libidn2"],
+                [],
+                {"libidn2": [], "wget": ["cmake", "llvm"]},
+            ),
+        )
+
+        result = run(["install", "wget"], input="y\n" + answer)
+
+        assert "No bottle for 2 package(s)" in result.output
+        assert "- libidn2\n" in result.output
+        assert "- wget (needs cmake, llvm)\n" in result.output
+        assert "Build 2 from source?" in result.output
+        assert calls[0]["build"] is build
+
+    def test_nothing_to_build_asks_nothing(self, run, installs, monkeypatch) -> None:
+        """Test that an empty preview asks nothing and tells the run so."""
+        calls = installs(installed=[_pkg("wget")])
+        monkeypatch.setattr(
+            install_mod, "install_extras", lambda repo, names, kind: ([], [], {})
+        )
+
+        result = run(["install", "wget"], input="y\n")
+
+        assert "from source?" not in result.output
+        assert calls[0]["build"] is None
+
+    def test_yes_builds_without_asking_but_holds_pending(
+        self, run, installs, monkeypatch
+    ) -> None:
+        """Test that --yes builds unasked, bar what the bottle repo is about to publish."""
+        calls = installs(installed=[_pkg("wget")])
+        monkeypatch.setattr(
+            install_mod,
+            "install_extras",
+            lambda *a: (["node"], [], {"node": [], "wget": []}),
+        )
+        monkeypatch.setattr(
+            install_mod, "pending_bottles", lambda b, **k: {"node": "26.15.0"}
+        )
+
+        result = run(["install", "--yes", "wget"])
+
+        assert "from source?" not in result.output
+        assert "Would also install" not in result.output
+        assert calls[0]["build"] is True
+        assert calls[0]["hold"] == {"node"}
+
+    @pytest.mark.parametrize(
+        ("answer", "hold"), [("y\n", set()), ("n\n", {"node"}), ("\n", {"node"})]
+    )
+    def test_pending_bottles_get_their_own_prompt(
+        self, run, installs, monkeypatch, answer, hold
+    ) -> None:
+        """Test that a build the repo's bottle would spare is asked about apart."""
+        calls = installs(installed=[_pkg("wget")])
+        monkeypatch.setattr(
+            install_mod,
+            "install_extras",
+            lambda *a: (["node"], [], {"node": [], "wget": []}),
+        )
+        monkeypatch.setattr(
+            install_mod, "pending_bottles", lambda b, **k: {"node": "26.15.0"}
+        )
+
+        result = run(["install", "wget"], input="y\ny\n" + answer)
+
+        assert "Build 1 from source?" in result.output
+        assert "node (bottle repo has 26.15.0)" in result.output
+        assert "Build 1 anyway?" in result.output
+        assert calls[0]["build"] is True
+        assert calls[0]["hold"] == hold
 
     def test_accepting_the_prompt_proceeds(self, run, installs) -> None:
         """Test that answering yes reaches the service."""

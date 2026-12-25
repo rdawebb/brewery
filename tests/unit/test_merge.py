@@ -148,7 +148,7 @@ class MockRepoCatalog:
         """
         return self._aliases.get(name, name)
 
-    def deps_of(self, name: str) -> list[str]:
+    def runtime_deps(self, name: str) -> list[str]:
         """Get the dependencies of a formula.
 
         Args:
@@ -469,11 +469,13 @@ class TestMergeCask:
         """Test that the installed config's language picks the variant compared against."""
         from dataclasses import replace
 
-        import orjson
+        import msgspec
 
         meta = tmp_path / "cave-story" / ".metadata"
         meta.mkdir(parents=True)
-        (meta / "config.json").write_bytes(orjson.dumps({"env": {"languages": ["ja"]}}))
+        (meta / "config.json").write_bytes(
+            msgspec.json.encode({"env": {"languages": ["ja"]}})
+        )
         record = replace(
             make_record("cave-story", kind=PackageKind.CASK, version="1.0"),
             path=str(tmp_path / "cave-story" / "1.0"),

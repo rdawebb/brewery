@@ -251,20 +251,22 @@ class ProgressReporter:
 
         Args:
             name: The formula name.
-            stage: "download" (with byte counts), "install", or "brew".
+            stage: "download" (with byte counts), "install", "brew" or "build".
             done: Downloaded bytes so far (download stage only).
             total: Total bytes, if the server reported a Content-Length.
         """
         tid = self._task_for(name)
         if stage == "download":
-            got = decimal(done) if done is not None else "?"
             size = f"/{decimal(total)}" if total is not None else ""
+
+            # brew's fetch reports no byte counts
+            status = f"{decimal(done)}{size}" if done is not None else "fetching"
             downloaded = total is not None and done is not None and done >= total
 
             self._progress.update(
                 tid,
                 glyph=_GLYPH_DOWNLOADED if downloaded else _GLYPH_DOWNLOAD,
-                status=f"{got}{size}",
+                status=status,
                 total=total,
                 completed=done or 0,
                 activity="bar" if total is not None else "spinner",
@@ -278,6 +280,11 @@ class ProgressReporter:
         elif stage == "brew":
             self._progress.update(
                 tid, glyph=_GLYPH_INSTALL, status="brew", activity="spinner"
+            )
+
+        elif stage == "build":
+            self._progress.update(
+                tid, glyph=_GLYPH_INSTALL, status="building", activity="spinner"
             )
 
     def finish(self, name: str, outcome: str) -> None:

@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-import orjson
+import msgspec
 
 from brewery.core.host import ARM_MACHINES
 
@@ -123,9 +123,6 @@ def build_receipt(
 ) -> dict:
     """Assemble the receipt dict in brew's exact field order.
 
-    `arch` falls back to the host arch when the tab omits it (all bottles);
-    `built_on` is written verbatim, or null when the tab omits it.
-
     Args:
         homebrew_version: The Homebrew version string from the bottle tab.
         changed_files: Files modified during the build, from the bottle tab.
@@ -133,7 +130,6 @@ def build_receipt(
         compiler: The compiler used to build the bottle, from the tab.
         runtime_dependencies: Runtime deps resolved from the catalog.
         built_on: Platform dict from the tab, or None if absent.
-        arch: CPU architecture of the host machine.
         installed_on_request: True if the formula was explicitly requested.
         time: Unix timestamp of this installation.
         source: Formula source metadata from the catalog.
@@ -179,7 +175,7 @@ def dumps_bytes(receipt: dict) -> bytes:
     Returns:
         UTF-8 JSON bytes matching brew's output format.
     """
-    return orjson.dumps(receipt, option=orjson.OPT_INDENT_2)
+    return msgspec.json.format(msgspec.json.encode(receipt), indent=2)
 
 
 def dumps(receipt: dict) -> str:
@@ -235,9 +231,9 @@ def read_receipt(keg_dir: Path) -> dict | None:
         The parsed receipt dict, or None if missing or unreadable.
     """
     try:
-        data = orjson.loads((keg_dir / RECEIPT_NAME).read_bytes())
+        data = msgspec.json.decode((keg_dir / RECEIPT_NAME).read_bytes())
 
-    except (OSError, orjson.JSONDecodeError):
+    except (OSError, msgspec.DecodeError):
         return None
 
     return data if isinstance(data, dict) else None

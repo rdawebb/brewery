@@ -7,14 +7,19 @@ import pytest
 from _mocks import not_modified, ok
 
 import brewery
+from brewery.core.catalog import Catalog, api
 from brewery.core.catalog.api import (
+    FEEDS,
     FORMULA_FEED,
     CatalogFetchError,
+    feeds_for,
     fetch_feed,
     fetch_single_formula,
     read_validators,
     store_validators,
 )
+from brewery.core.host import Platform
+from brewery.core.settings import BottleSettings, Settings
 
 
 class MockMetaStore:
@@ -222,3 +227,77 @@ class TestValidators:
 
         # Not-modified path must not overwrite the stored validators
         assert store.get_meta("formula_etag") is None
+
+
+class TestFeedsFor:
+    """Tests for gating the bottle repo feed on Intel macOS and the setting."""
+
+    _URL = "https://example.com/bottles"
+
+    def test_intel_mac_adds_the_repo_index(self) -> None:
+        """Test that Intel macOS with a repo URL also refreshes its index."""
+        feeds = feeds_for(Platform(arch="amd64", os="macos", macos_major=15), self._URL)
+        assert feeds[:-1] == FEEDS
+        assert feeds[-1].name == "bottles"
+        assert feeds[-1].url == f"{self._URL}/index.json"
+
+    @pytest.mark.parametrize(
+        ("platform", "url"),
+        [
+            (Platform(arch="arm64", os="macos", macos_major=15), _URL),
+            (Platform(arch="amd64", os="linux"), _URL),
+            (None, _URL),
+            (Platform(arch="amd64", os="macos", macos_major=15), ""),  # Turned off
+        ],
+    )
+    def test_upstream_feeds_only_elsewhere(self, platform, url) -> None:
+        """Test that the repo is skipped off Intel macOS or with a blank URL."""
+        assert feeds_for(platform, url) == FEEDS
+
+
+class TestRecheckRepo:
+    """Tests for fetching the bottle repo's index ahead of the refresh interval."""
+
+    @pytest.fixture
+    def catalog(self, tmp_path, monkeypatch):
+        """An empty catalog, on Intel macOS with the repo on.
+
+        Args:
+            tmp_path: Pytest-provided temporary directory.
+            monkeypatch: Pytest monkeypatch fixture.
+
+        Yields:
+            The open catalog.
+        """
+        intel = Platform("amd64", "macos", macos_major=15)
+        monkeypatch.setattr(api, "current_platform", lambda: intel)
+        settings = Settings(bottles=BottleSettings(repo_url="https://x"))
+        monkeypatch.setattr(api, "load_settings", lambda: settings)
+        with Catalog(db_path=tmp_path / "c.db") as cat:
+            yield cat
+
+    def test_a_changed_index_is_loaded(
+        self, catalog, monkeypatch, fixture_text
+    ) -> None:
+        """Test that a new index lands in the catalog, its ETag with it."""
+
+        async def fetch(feed, etag, last_modified):
+            body = fixture_text["index"].encode()
+            return api.FetchResult(feed, True, body, '"v2"', None)
+
+        monkeypatch.setattr(api, "fetch_feed", fetch)
+
+        assert api.recheck_repo(catalog) is True
+        assert catalog.get_repo_bottle("cmake") is not None
+        assert catalog.get_meta("bottles_etag") == '"v2"'
+
+    def test_a_failed_fetch_leaves_the_catalog(self, catalog, monkeypatch) -> None:
+        """Test that a network failure is logged, not raised."""
+
+        async def fetch(feed, etag, last_modified):
+            raise CatalogFetchError(message="down", context={})
+
+        monkeypatch.setattr(api, "fetch_feed", fetch)
+
+        assert api.recheck_repo(catalog) is False
+        assert catalog.get_meta("bottles_fetched_at") is None

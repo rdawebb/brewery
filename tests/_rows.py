@@ -32,12 +32,16 @@ def formula_dict(name: str, **overrides: Any) -> dict[str, Any]:
         "keg_only": 0,
         "has_service": 0,
         "post_install": 0,
+        "post_install_steps": None,
         "bottle_url": None,
         "bottle_sha256": None,
         "bottle_cellar": None,
         "bottle_rebuild": 0,
         "deprecated": 0,
         "disabled": 0,
+        "status_reason": None,
+        "replacement": None,
+        "disable_date": None,
     }
     base.update(overrides)
 
@@ -71,6 +75,9 @@ def cask_dict(token: str, **overrides: Any) -> dict[str, Any]:
         "language_variations": None,
         "deprecated": 0,
         "disabled": 0,
+        "status_reason": None,
+        "replacement": None,
+        "disable_date": None,
     }
     base.update(overrides)
 

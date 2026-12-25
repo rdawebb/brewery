@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import orjson
+import msgspec
 import pytest
 
 import brewery.providers.receipt as r
@@ -240,7 +240,7 @@ class TestReceiptBuilding:
     )
     def test_round_trip_is_byte_exact(self, original, tab_deps, intel_host) -> None:
         """Test that round-tripping a receipt preserves byte-for-byte equality."""
-        assert dumps(_rebuild(orjson.loads(original), tab_deps)) == original
+        assert dumps(_rebuild(msgspec.json.decode(original), tab_deps)) == original
 
     def test_all_bottle_fills_arch_from_host_and_nulls_built_on(
         self, intel_host
@@ -248,7 +248,7 @@ class TestReceiptBuilding:
         """Test that an all-bottle tab fills arch from host and nulls built_on."""
         # Simulate an all-bottle tab: arch=None, built_on=None
         env = get_brewery_env()
-        parsed = orjson.loads(CA_CERTIFICATES)
+        parsed = msgspec.json.decode(CA_CERTIFICATES)
         built = build_receipt(
             homebrew_version=parsed["homebrew_version"],
             changed_files=[],
@@ -287,7 +287,7 @@ class TestReceiptBuilding:
 
     def test_compiler_is_tab_sourced_not_constant(self) -> None:
         """Test that the compiler is sourced from the tab, not a constant."""
-        receipt = _rebuild(orjson.loads(CA_CERTIFICATES), [])
+        receipt = _rebuild(msgspec.json.decode(CA_CERTIFICATES), [])
         assert receipt["compiler"] == "gcc-12"
 
     @pytest.mark.parametrize(
@@ -313,7 +313,7 @@ class TestSerialisation:
 
     def test_top_level_field_order(self) -> None:
         """Test that the top-level fields are in the expected order."""
-        receipt = _rebuild(orjson.loads(SQLITE), SQLITE_TAB_DEPS)
+        receipt = _rebuild(msgspec.json.decode(SQLITE), SQLITE_TAB_DEPS)
         assert list(receipt) == [
             "homebrew_version",
             "used_options",
@@ -352,7 +352,7 @@ class TestSerialisation:
 
     def test_dumps_no_trailing_newline_and_null_built_on(self) -> None:
         """Test that dumps does not add a trailing newline and sets built_on to null."""
-        text = dumps(_rebuild(orjson.loads(CA_CERTIFICATES), []))
+        text = dumps(_rebuild(msgspec.json.decode(CA_CERTIFICATES), []))
         assert not text.endswith("\n")
         assert text.endswith('"built_on": null\n}')
 
@@ -360,7 +360,7 @@ class TestSerialisation:
         """Test that write_receipt uses atomic mode and writes the correct content."""
         keg = tmp_path / "keg"
         keg.mkdir()
-        receipt = _rebuild(orjson.loads(SQLITE), SQLITE_TAB_DEPS)
+        receipt = _rebuild(msgspec.json.decode(SQLITE), SQLITE_TAB_DEPS)
         path = r.write_receipt(keg, receipt)
         assert path == keg / "INSTALL_RECEIPT.json"
         assert path.read_text() == SQLITE

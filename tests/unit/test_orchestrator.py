@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import threading
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from _locks import held_rack
 from _mocks import _NullSink, _RecordingProgress
 
 import brewery.providers.orchestrator as orch_mod
-from brewery.core.errors import DownloadError, LinkError, ManifestError
+from brewery.core.errors import CellarError, DownloadError, LinkError, ManifestError
 from brewery.providers.downloader import BottleRef
 from brewery.providers.linker import link_keg
 from brewery.providers.manifest import BottleTabInfo
@@ -26,6 +27,22 @@ from brewery.providers.orchestrator import (
 pytestmark = pytest.mark.asyncio
 
 CFG = InstallConfig(prefix=Path("/opt/hb"), repository=Path("/opt/hb"), api_path="/api")
+
+
+@pytest.fixture(autouse=True)
+def runtime_setups(monkeypatch) -> list[Path]:
+    """Keep the Linux runtime set-up off `CFG`'s prefix, recording each call.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        The prefixes it was called with.
+    """
+    calls: list[Path] = []
+    monkeypatch.setattr(orch_mod, "set_up_linux_runtime", calls.append)
+
+    return calls
 
 
 def _tab(name: str = "x") -> BottleTabInfo:
@@ -46,7 +63,6 @@ def _tab(name: str = "x") -> BottleTabInfo:
         source_modified_time=1,
         compiler="clang",
         runtime_dependencies=[],
-        arch="x86_64",
         built_on={"os": "Macintosh"},
         path_exec_files=[],
         installed_size=None,
@@ -74,16 +90,20 @@ class MockFormula:
         self.version_scheme = 0
         self.keg_only = keg_only
         self.post_install = post_install
+        self.post_install_steps: list | None = None
         self.bottle_url = f"https://ghcr.io/{name}" if has_bottle else ""
         self.bottle_sha256 = f"sha_{name}" if has_bottle else ""
         self.bottle_cellar: str | None = ":any"
         self.bottle_rebuild = 0
+        self.repo_bottle = False
 
 
 class MockCatalogPort:
     """Mock of Orchestrator's CatalogPort for testing."""
 
-    def __init__(self, formulae, deps, satisfied=(), aliases=None) -> None:
+    def __init__(
+        self, formulae, deps, satisfied=(), aliases=None, build_deps=None
+    ) -> None:
         """Initialises a mock CatalogPort.
 
         Args:
@@ -91,9 +111,11 @@ class MockCatalogPort:
             deps: The dependencies for each formula.
             satisfied: The formulae that are already satisfied.
             aliases: The aliases for each formula.
+            build_deps: The build dependencies for each formula.
         """
         self._f = formulae
         self._deps = deps
+        self._build = build_deps or {}
         self._sat = set(satisfied)
         self._al = aliases or {}
 
@@ -129,6 +151,17 @@ class MockCatalogPort:
             The runtime dependencies for the formula.
         """
         return list(self._deps.get(name, []))
+
+    def build_deps(self, name: str) -> list[str]:
+        """Gets the build dependencies for a formula.
+
+        Args:
+            name: The name of the formula.
+
+        Returns:
+            The build dependencies for the formula.
+        """
+        return list(self._build.get(name, []))
 
     def aliases_of(self, name: str) -> list[str]:
         """Gets the aliases for a formula.
@@ -233,15 +266,28 @@ class MockTab:
 class MockBrew:
     """Mock brew class for testing."""
 
-    def __init__(self, install_ok=True, link_ok=True) -> None:
+    def __init__(
+        self,
+        install_ok=True,
+        link_ok=True,
+        build_ok=True,
+        build_gate=None,
+        fetch_ok=True,
+    ) -> None:
         """Initialises the mock brew.
 
         Args:
             install_ok: Whether the install should succeed.
             link_ok: Whether the link should succeed.
+            build_ok: Whether a source build should succeed.
+            build_gate: An asyncio.Event a build waits on before finishing.
+            fetch_ok: Whether a source fetch should succeed.
         """
+        self.fetch_ok = fetch_ok
         self.install_ok = install_ok
         self.link_ok = link_ok
+        self.build_ok = build_ok
+        self.build_gate = build_gate
         self.calls = []
 
     async def install(self, name) -> bool:
@@ -292,8 +338,36 @@ class MockBrew:
         self.calls.append(("postinstall", name))
         return True
 
+    async def fetch_source(self, name) -> bool:
+        """Fetches a formula's sources.
 
-def _make(cat, dl, tabf, brew, native=None, order=None) -> Orchestrator:
+        Args:
+            name: The name of the formula.
+
+        Returns:
+            True if the fetch succeeded, False otherwise.
+        """
+        self.calls.append(("fetch", name))
+        return self.fetch_ok
+
+    async def build(self, name, *, upgrade) -> bool:
+        """Builds a formula from source, after `build_gate` if one is set.
+
+        Args:
+            name: The name of the formula.
+            upgrade: Whether it replaces an installed version.
+
+        Returns:
+            True if the build succeeded, False otherwise.
+        """
+        self.calls.append(("build", name, upgrade))
+        if self.build_gate is not None:
+            await self.build_gate.wait()
+
+        return self.build_ok
+
+
+def _make(cat, dl, tabf, brew, native=None, order=None, cfg=CFG, **kw) -> Orchestrator:
     """Create an orchestrator with mocks and optional native install tracking.
 
     Args:
@@ -303,12 +377,14 @@ def _make(cat, dl, tabf, brew, native=None, order=None) -> Orchestrator:
         brew: The brew manager.
         native: Optional native install tracking.
         order: Optional list to track installation order.
+        cfg: The install config.
+        **kw: The rest of the Orchestrator's keywords.
 
     Returns:
         An instance of the orchestrator.
     """
     o = Orchestrator(
-        catalog=cat, downloader=dl, tab_fetcher=tabf, brew=brew, config=CFG
+        catalog=cat, downloader=dl, tab_fetcher=tabf, brew=brew, config=cfg, **kw
     )
     if native is not None:
 
@@ -390,6 +466,23 @@ class TestSchedulingOrdering:
         report = await o.install(["app"])
         assert "dep" not in report.outcomes
         assert order == ["app"]
+
+    async def test_old_kegs_upgrade_in_the_install_run(self) -> None:
+        """Tests that installed formulae handed in as old kegs are re-poured in order.
+
+        dep is outdated under app, and user is dep's dependent: both are satisfied,
+        so only the old kegs bring them into the run.
+        """
+        deps = {"app": ["dep"], "dep": [], "user": ["dep"]}
+        cat = MockCatalogPort(_graph(deps), deps, satisfied={"dep", "user"})
+        order = []
+        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={}, order=order)
+        old = {"dep": Path("/hb/Cellar/dep/1.0"), "user": Path("/hb/Cellar/user/1.0")}
+        report = await o.install(["app"], old)
+
+        assert set(report.outcomes) == {"app", "dep", "user"}
+        assert order.index("dep") < order.index("app")
+        assert order.index("dep") < order.index("user")
 
     async def test_nothing_to_do_when_all_satisfied(self) -> None:
         """Tests that nothing is done when all dependencies are satisfied."""
@@ -490,23 +583,37 @@ class TestFallbackPaths:
         assert report.outcomes["x"] is Outcome.FAILED
         assert brew.calls == []
         assert "no bottle for" in report.errors["x"]
-        assert "--build-from-source x" in report.errors["x"]
+        assert "intel.build_from_source prompt/always" in report.errors["x"]
+
+    async def test_unbottled_note_takes_the_configured_hint(self) -> None:
+        """Tests that an unbottled formula's note ends with the config's build hint."""
+        cat = MockCatalogPort({"x": MockFormula("x", has_bottle=False)}, {"x": []})
+        cfg = dataclasses.replace(CFG, build_hint="build declined")
+        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={}, cfg=cfg)
+        report = await o.install(["x"])
+
+        assert report.outcomes["x"] is Outcome.FAILED
+        assert report.errors["x"].endswith(" - build declined")
 
     async def test_unbottled_dependency_skips_its_dependent(self) -> None:
-        """Tests that an unbottled dependency stops its dependents too."""
-        deps = {"app": ["nobottle"], "nobottle": []}
+        """Tests that an unbottled dependency stops its dependents, undownloaded."""
+        deps = {"top": ["app"], "app": ["nobottle"], "nobottle": []}
         cat = MockCatalogPort(
             {
+                "top": MockFormula("top"),
                 "app": MockFormula("app"),
                 "nobottle": MockFormula("nobottle", has_bottle=False),
             },
             deps,
         )
-        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={})
-        report = await o.install(["app"])
+        dl = MockDownloader()
+        o = _make(cat, dl, MockTab(), MockBrew(), native={})
+        report = await o.install(["top"])
 
         assert report.outcomes["nobottle"] is Outcome.FAILED
         assert report.outcomes["app"] is Outcome.SKIPPED_DEP_FAILED
+        assert report.outcomes["top"] is Outcome.SKIPPED_DEP_FAILED
+        assert dl.done_order == []  # Doomed dependents never download
 
     async def test_unbottled_upgrade_target_fails_without_brew_upgrade(self) -> None:
         """Tests that the upgrade path does not hand an unbottled target to brew."""
@@ -537,6 +644,350 @@ class TestFallbackPaths:
         report = await o.install(["app"])
         assert report.outcomes["badlib"] is Outcome.FAILED
         assert report.outcomes["app"] is Outcome.SKIPPED_DEP_FAILED
+
+
+BUILD_CFG = InstallConfig(
+    prefix=Path("/opt/hb"),
+    repository=Path("/opt/hb"),
+    api_path="/api",
+    build_from_source=True,
+)
+
+
+def _repo_formula(name: str) -> MockFormula:
+    """A formula whose bottle is the bottle repo's.
+
+    Args:
+        name: The name of the formula.
+
+    Returns:
+        The formula.
+    """
+    fr = MockFormula(name)
+    fr.repo_bottle = True
+
+    return fr
+
+
+class TestBuildFromSource:
+    """Tests for the source-build rung, after every bottle rung."""
+
+    @pytest.mark.parametrize(("ok", "want"), [(True, "BREW_BUILD"), (False, "FAILED")])
+    async def test_unbottled_formula_is_built(self, ok, want) -> None:
+        """Test that the build runs when allowed, and its note names brew's log."""
+        cat = MockCatalogPort({"x": MockFormula("x", has_bottle=False)}, {"x": []})
+        brew = MockBrew(build_ok=ok)
+        progress = _RecordingProgress()
+        o = _make(
+            cat, MockDownloader(), MockTab(), brew, {}, cfg=BUILD_CFG, progress=progress
+        )
+        report = await o.install(["x"])
+
+        assert report.outcomes["x"] is Outcome[want]
+        assert brew.calls == [("fetch", "x"), ("build", "x", False)]
+        assert ("update", "x", "build") in progress.events
+        assert "~/Library/Logs/Homebrew/x/" in report.notes["x"][0]
+
+    async def test_upgrade_target_is_built_as_an_upgrade(self) -> None:
+        """Test that an upgrade builds with `brew upgrade`, not `brew install`."""
+        cat = MockCatalogPort(
+            {"wget": MockFormula("wget", has_bottle=False)},
+            {"wget": []},
+            satisfied={"wget"},
+        )
+        brew = MockBrew()
+        o = _make(cat, MockDownloader(), MockTab(), brew, {}, cfg=BUILD_CFG)
+        report = await o.upgrade(["wget"], {"wget": Path("/hb/Cellar/wget/1.0")})
+
+        assert report.outcomes["wget"] is Outcome.BREW_BUILD
+        assert brew.calls == [("fetch", "wget"), ("build", "wget", True)]
+
+    @pytest.mark.parametrize(
+        ("dl", "native"),
+        [
+            (FailingDownloader(), {}),
+            (MockDownloader(), {"x": _NativeResult(stage="install", error="bad")}),
+        ],
+        ids=["download", "install_stage"],
+    )
+    @pytest.mark.parametrize("build", [False, True])
+    async def test_failed_repo_bottle_never_reaches_plain_brew(
+        self, dl, native, build
+    ) -> None:
+        """Test that a repo bottle that won't pour builds or fails, per the setting.
+
+        brew has no bottle of its own for it, so `brew install` would build it
+        unasked.
+        """
+        cat = MockCatalogPort({"x": _repo_formula("x")}, {"x": []})
+        brew = MockBrew()
+        o = _make(cat, dl, MockTab(), brew, native, cfg=BUILD_CFG if build else CFG)
+        report = await o.install(["x"])
+
+        if build:
+            assert report.outcomes["x"] is Outcome.BREW_BUILD
+            assert brew.calls == [("fetch", "x"), ("build", "x", False)]
+
+        else:
+            assert report.outcomes["x"] is Outcome.FAILED
+            assert brew.calls == []
+            assert "intel.build_from_source always" in report.errors["x"]
+
+    async def test_a_build_does_not_hold_up_a_pour(self) -> None:
+        """Test that a build in flight leaves the only install slot to a pour.
+
+        The build finishes only once the pour has: if it held `_install_sem`,
+        the pour could never start.
+        """
+        cat = MockCatalogPort(
+            {
+                "slow": MockFormula("slow", has_bottle=False),
+                "fast": MockFormula("fast"),
+            },
+            {"slow": [], "fast": []},
+        )
+        poured = asyncio.Event()
+
+        class Progress(_RecordingProgress):
+            """Opens the build's gate when the pour finishes."""
+
+            def finish(self, name, outcome) -> None:
+                """Record the finish, and release the build after the pour.
+
+                Args:
+                    name: The formula name.
+                    outcome: The outcome value.
+                """
+                super().finish(name, outcome)
+                if name == "fast":
+                    poured.set()
+
+        brew = MockBrew(build_gate=poured)
+        o = _make(
+            cat,
+            MockDownloader(),
+            MockTab(),
+            brew,
+            {},
+            cfg=BUILD_CFG,
+            install_concurrency=1,
+            progress=Progress(),
+        )
+        report = await asyncio.wait_for(o.install(["slow", "fast"]), timeout=5)
+
+        assert report.outcomes == {"fast": Outcome.NATIVE, "slow": Outcome.BREW_BUILD}
+
+
+def _build_cat(*unbottled: str, bottled=("x", "cmake", "zlib")) -> MockCatalogPort:
+    """A catalog where x needs cmake to build, and cmake needs zlib at runtime.
+
+    Args:
+        *unbottled: The formulae with no bottle.
+        bottled: The formulae, bottled unless named in `unbottled`.
+
+    Returns:
+        The catalog.
+    """
+    names = {*bottled, *unbottled}
+    return MockCatalogPort(
+        {n: MockFormula(n, has_bottle=n not in unbottled) for n in names},
+        {"cmake": ["zlib"]},
+        build_deps={n: ["cmake"] for n in ("x", "y")},
+    )
+
+
+class TestBuildDeps:
+    """Tests for pouring a source build's build deps before it builds."""
+
+    async def test_build_deps_pour_before_the_build(self) -> None:
+        """Test that cmake, and zlib it needs, are poured before x starts building."""
+        progress = _RecordingProgress()
+        o = _make(
+            _build_cat("x"),
+            MockDownloader(),
+            MockTab(),
+            MockBrew(),
+            {},
+            cfg=BUILD_CFG,
+            progress=progress,
+        )
+        report = await o.install(["x"])
+
+        assert report.outcomes == {
+            "zlib": Outcome.NATIVE,
+            "cmake": Outcome.NATIVE,
+            "x": Outcome.BREW_BUILD,
+        }
+        ev = progress.events
+        assert ev.index(("update", "x", "build")) > max(
+            i for i, e in enumerate(ev) if e[0] == "finish" and e[1] == "cmake"
+        )
+
+    @pytest.mark.parametrize(
+        ("cfg", "unbottled"),
+        [(CFG, ("x",)), (BUILD_CFG, ())],
+        ids=["declined", "pours"],
+    )
+    async def test_no_build_adds_no_build_deps(self, cfg, unbottled) -> None:
+        """Test that a declined build, or a formula that pours, adds nothing."""
+        o = _make(
+            _build_cat(*unbottled), MockDownloader(), MockTab(), MockBrew(), {}, cfg=cfg
+        )
+        report = await o.install(["x"])
+
+        assert set(report.outcomes) == {"x"}
+
+    async def test_a_shared_build_dep_is_poured_once(self) -> None:
+        """Test that two builds needing cmake pour it once, then both build."""
+        order: list[str] = []
+        brew = MockBrew()
+        o = _make(
+            _build_cat("x", "y"),
+            MockDownloader(),
+            MockTab(),
+            brew,
+            {},
+            order,
+            cfg=BUILD_CFG,
+        )
+        report = await o.install(["x", "y"])
+
+        assert sorted(order) == ["cmake", "zlib"]
+        assert sorted(c[1] for c in brew.calls if c[0] == "build") == ["x", "y"]
+        assert report.outcomes["y"] is Outcome.BREW_BUILD
+
+    async def test_an_unbottled_build_dep_builds_first(self) -> None:
+        """Test that a build dep with no bottle is built itself, before x."""
+        brew = MockBrew()
+        o = _make(
+            _build_cat("x", "cmake"),
+            MockDownloader(),
+            MockTab(),
+            brew,
+            {},
+            cfg=BUILD_CFG,
+        )
+        report = await o.install(["x"])
+
+        assert brew.calls == [
+            ("fetch", "cmake"),
+            ("build", "cmake", False),
+            ("fetch", "x"),
+            ("build", "x", False),
+        ]
+        assert report.outcomes["x"] is Outcome.BREW_BUILD
+
+    async def test_a_failed_build_dep_skips_the_build(self) -> None:
+        """Test that x isn't built once cmake has failed."""
+        brew = MockBrew(build_ok=False)
+        o = _make(
+            _build_cat("x", "cmake"),
+            MockDownloader(),
+            MockTab(),
+            brew,
+            {},
+            cfg=BUILD_CFG,
+        )
+        report = await o.install(["x"])
+
+        assert brew.calls == [("fetch", "cmake"), ("build", "cmake", False)]
+        assert report.outcomes["x"] is Outcome.SKIPPED_DEP_FAILED
+        assert report.errors["x"] == "dependency failed: cmake"
+
+    async def test_a_held_build_waits_for_the_repo(self) -> None:
+        """Test that a held formula neither builds nor pulls its build deps in.
+
+        What needs it is skipped, and its note says to come back later.
+        """
+        names = ("x", "cmake", "zlib", "app")
+        cat = MockCatalogPort(
+            {n: MockFormula(n, has_bottle=n != "x") for n in names},
+            {"cmake": ["zlib"], "app": ["x"]},
+            build_deps={"x": ["cmake"]},
+        )
+        brew = MockBrew()
+        cfg = dataclasses.replace(BUILD_CFG, hold=frozenset({"x"}))
+        o = _make(cat, MockDownloader(), MockTab(), brew, {}, cfg=cfg)
+        report = await o.install(["app"])
+
+        assert brew.calls == []
+        assert report.outcomes == {
+            "x": Outcome.FAILED,
+            "app": Outcome.SKIPPED_DEP_FAILED,
+        }
+        assert "bottle repo's is on its way" in report.errors["x"]
+
+    async def test_a_build_dep_cycle_falls_back_to_runtime_order(self) -> None:
+        """Test that a build dep needing x at runtime drops the build edge, not the run."""
+        cat = MockCatalogPort(
+            {
+                "x": MockFormula("x", has_bottle=False),
+                "cmake": MockFormula("cmake", has_bottle=True),
+            },
+            {"cmake": ["x"]},
+            build_deps={"x": ["cmake"]},
+        )
+        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), {}, cfg=BUILD_CFG)
+        report = await o.install(["x"])
+
+        assert report.outcomes == {"x": Outcome.BREW_BUILD, "cmake": Outcome.NATIVE}
+
+
+class TestSourceFetch:
+    """Tests for fetching a build's sources before it takes the build slot."""
+
+    @pytest.mark.parametrize("ok", [True, False])
+    async def test_sources_are_fetched_before_the_build(self, ok) -> None:
+        """Test that the fetch comes first, on the download stage, and a failed one still builds."""
+        cat = MockCatalogPort({"x": MockFormula("x", has_bottle=False)}, {"x": []})
+        brew = MockBrew(fetch_ok=ok)
+        progress = _RecordingProgress()
+        o = _make(
+            cat, MockDownloader(), MockTab(), brew, {}, cfg=BUILD_CFG, progress=progress
+        )
+        report = await o.install(["x"])
+
+        assert brew.calls == [("fetch", "x"), ("build", "x", False)]
+        assert progress.events.index(
+            ("update", "x", "download")
+        ) < progress.events.index(("update", "x", "build"))
+        assert report.outcomes["x"] is Outcome.BREW_BUILD
+
+    async def test_a_fetch_overlaps_the_build_holding_the_slot(self) -> None:
+        """Test that y's sources are fetched while x's build holds the slot.
+
+        x's build, in the slot, finishes only once y's fetch has started, so the
+        run completing at all shows the overlap.
+        """
+        cat = MockCatalogPort(
+            {n: MockFormula(n, has_bottle=False) for n in ("x", "y")},
+            {"x": [], "y": []},
+        )
+        fetching = asyncio.Event()
+
+        class Brew(MockBrew):
+            """Releases the build once a second fetch has started."""
+
+            async def fetch_source(self, name) -> bool:
+                """Record the fetch, and open the gate on the second.
+
+                Args:
+                    name: The name of the formula.
+
+                Returns:
+                    True.
+                """
+                if sum(c[0] == "fetch" for c in self.calls) == 1:
+                    fetching.set()
+
+                return await super().fetch_source(name)
+
+        brew = Brew(build_gate=fetching)
+        o = _make(cat, MockDownloader(), MockTab(), brew, {}, cfg=BUILD_CFG)
+        report = await asyncio.wait_for(o.install(["x", "y"]), timeout=5)
+
+        assert [c[0] for c in brew.calls] == ["fetch", "build", "fetch", "build"]
+        assert set(report.outcomes.values()) == {Outcome.BREW_BUILD}
 
 
 class TestKegOnlyPostInstall:
@@ -696,6 +1147,145 @@ class TestKegOnlyPostInstall:
         await o.install(["p"])
         assert ("postinstall", "p") in brew.calls
 
+    @pytest.mark.parametrize(
+        ("step", "note", "to_brew"),
+        [
+            (
+                {"type": "warn", "message": "{{formula_name}} said hi"},
+                "p said hi",
+                False,
+            ),
+            (
+                {
+                    "type": "inreplace",
+                    "path": {"path": "{{prefix}}/missing"},
+                    "before": "a",
+                    "after": "b",
+                },
+                "post_install: `inreplace` step failed",
+                False,
+            ),
+            ({"type": "bootstrap_pypy"}, None, True),
+        ],
+        ids=["native", "failed_step", "unknown_type"],
+    )
+    async def test_post_install_steps_run_natively_when_known(
+        self, step, note, to_brew
+    ) -> None:
+        """Tests that known steps run without brew, a failure only noted.
+
+        An unknown step type sends the whole hook to `brew postinstall`.
+        """
+        fr = MockFormula("p", post_install=True)
+        fr.post_install_steps = [step]
+        brew = MockBrew()
+        o = _make(
+            MockCatalogPort({"p": fr}, {"p": []}),
+            MockDownloader(),
+            MockTab(),
+            brew,
+            native={},
+        )
+        report = await o.install(["p"])
+
+        assert report.outcomes["p"] is Outcome.NATIVE
+        assert (("postinstall", "p") in brew.calls) is to_brew
+        if note is not None:
+            assert report.notes["p"][0].startswith(note)
+
+
+class TestLinuxRuntime:
+    """Tests for when the Linux runtime set-up runs."""
+
+    async def test_runs_first_and_again_before_gccs_dependents(
+        self, monkeypatch
+    ) -> None:
+        """Test that it runs before any pour, then after gcc but before its dependent.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+        deps = {"app": ["gcc"], "gcc": ["gmp"], "gmp": []}
+        order: list[str] = []
+        monkeypatch.setattr(
+            orch_mod, "set_up_linux_runtime", lambda _: order.append("setup")
+        )
+        o = _make(
+            MockCatalogPort(_graph(deps), deps),
+            MockDownloader(),
+            MockTab(),
+            MockBrew(),
+            native={},
+            order=order,
+        )
+        await o.install(["app"])
+
+        assert order == ["setup", "gmp", "gcc", "setup", "app"]
+
+    async def test_an_unwritable_prefix_does_not_stop_the_run(
+        self, monkeypatch
+    ) -> None:
+        """Test that an `OSError` is left for the pours to report.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+
+        def fail(_) -> None:
+            raise PermissionError("no")
+
+        monkeypatch.setattr(orch_mod, "set_up_linux_runtime", fail)
+        o = _make(
+            MockCatalogPort(_graph({"p": []}), {"p": []}),
+            MockDownloader(),
+            MockTab(),
+            MockBrew(),
+            native={},
+        )
+        report = await o.install(["p"])
+
+        assert report.outcomes["p"] is Outcome.NATIVE
+
+    async def test_losing_the_linker_mid_run_fails_only_that_formula(
+        self, monkeypatch
+    ) -> None:
+        """Test that a `CellarError` after gcc's pour still leaves a full report.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture.
+        """
+        calls: list[Path] = []
+
+        def fail_second(prefix: Path) -> None:
+            calls.append(prefix)
+            if len(calls) == 2:
+                raise CellarError("no dynamic linker", path=prefix)
+
+        monkeypatch.setattr(orch_mod, "set_up_linux_runtime", fail_second)
+        deps = {"gcc": [], "p": []}
+        o = _make(
+            MockCatalogPort(_graph(deps), deps),
+            MockDownloader(),
+            MockTab(),
+            MockBrew(),
+            native={},
+        )
+        report = await o.install(["gcc", "p"])
+
+        assert report.outcomes == {"gcc": Outcome.FAILED, "p": Outcome.NATIVE}
+        assert "no dynamic linker" in report.notes["gcc"][0]
+
+    async def test_nothing_to_install_sets_nothing_up(self, runtime_setups) -> None:
+        """Test that a run with nothing to pour leaves the prefix alone.
+
+        Args:
+            runtime_setups: The recorded set-up calls.
+        """
+        cat = MockCatalogPort(_graph({"p": []}), {"p": []}, satisfied=["p"])
+        await _make(cat, MockDownloader(), MockTab(), MockBrew()).install(["p"])
+
+        assert runtime_setups == []
+
 
 class TestRuntimeDeps:
     """Test for runtime dependency resolution."""
@@ -796,7 +1386,7 @@ class TestUpgradeForceGate:
 class TestUpgradeOnRequest:
     """installed_on_request is inherited from the superseded keg's receipt."""
 
-    def _capture_orch(self, monkeypatch, captured) -> Orchestrator:
+    def _capture_orch(self, monkeypatch, captured, satisfied=("wget",)) -> Orchestrator:
         """Capture the on_request value and return a dummy _NativeResult."""
 
         def cap_native(
@@ -822,7 +1412,7 @@ class TestUpgradeOnRequest:
             return _NativeResult(stage=None, dest=Path("/d"))
 
         cat = MockCatalogPort(
-            {"wget": MockFormula("wget")}, {"wget": []}, satisfied={"wget"}
+            {"wget": MockFormula("wget")}, {"wget": []}, satisfied=satisfied
         )
         o = Orchestrator(
             catalog=cat,
@@ -834,6 +1424,13 @@ class TestUpgradeOnRequest:
         o._native_install = cap_native
 
         return o
+
+    async def test_deps_install_not_on_request(self, monkeypatch) -> None:
+        """Test a formula installed as a cask's dependency isn't marked on request."""
+        captured: dict = {}
+        o = self._capture_orch(monkeypatch, captured, satisfied=())
+        await o.install([], deps=["wget"])
+        assert captured["on_request"] is False
 
     async def test_inherits_false_even_when_named(self, monkeypatch) -> None:
         """Test dependency-installed formula upgraded by name stays not-on-request."""

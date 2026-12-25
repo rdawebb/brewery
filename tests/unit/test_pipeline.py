@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 from pathlib import Path
 
 import pytest
@@ -10,10 +9,14 @@ from _mocks import MockHTTPClient, patch_httpx2
 from _stubs import MockPorts, _run_brew
 
 import brewery.providers.pipeline as svc
+from brewery.core.host import Platform
+from brewery.core.settings import BottleSettings, IntelSettings, Settings
 from brewery.providers.install_adapters import BrewAdapter, CatalogAdapter
 from brewery.providers.orchestrator import InstallConfig, InstallReport, Outcome
 
 pytestmark = pytest.mark.asyncio
+
+_INTEL = Platform("amd64", "macos", macos_major=15)
 
 
 class MockDownloader:
@@ -50,11 +53,13 @@ class MockOrchestrator:
         self.upgraded_with: tuple | None = None
         self.report: InstallReport | None = None
 
-    async def install(self, names) -> InstallReport:
+    async def install(self, names, old_kegs=None, deps=()) -> InstallReport:
         """Record the names and return a sentinel report.
 
         Args:
             names: The list of formula names to install.
+            old_kegs: Installed formulae upgraded in the same run.
+            deps: Formulae installed as dependencies.
 
         Returns:
             A report marking every name natively installed.
@@ -206,12 +211,6 @@ class TestRunInstall:
         assert kw["brew"]._backend is ports.formula
         assert kw["brew"]._run_brew is _run_brew
 
-        # Tab fetcher is fetch_bottle_tab bound to the live client
-        tf = kw["tab_fetcher"]
-        assert isinstance(tf, functools.partial)
-        assert tf.func is svc.fetch_bottle_tab
-        assert tf.args == (patched,)
-
         # Downloader forwarded; concurrency left to the Orchestrator's default
         assert kw["downloader"] is MockDownloader.last
         assert "install_concurrency" not in kw
@@ -279,3 +278,106 @@ class TestRunUpgrade:
         assert MockOrchestrator.last is not None
         cfg = MockOrchestrator.last.kwargs["config"]
         assert cfg.prefix == mock_env.prefix
+
+    async def test_core_bottle_tab_is_fetched_on_the_live_client(
+        self, patched, ports, mock_env, monkeypatch
+    ) -> None:
+        """Test that a bottle the repo didn't supply gets its tab from GHCR."""
+        calls: list = []
+
+        async def fetch(client, **kw) -> str:
+            """Record the client and digest the tab was fetched with.
+
+            Args:
+                client: The HTTP client.
+                **kw: The tab fetcher's keywords.
+
+            Returns:
+                A sentinel tab.
+            """
+            calls.append((client, kw["bottle_sha256"]))
+            return "tab"
+
+        monkeypatch.setattr(svc, "fetch_bottle_tab", fetch)
+        await _install(["wget"], ports, env=mock_env)
+
+        assert MockOrchestrator.last is not None
+        tf = MockOrchestrator.last.kwargs["tab_fetcher"]
+        tab = await tf(
+            name="wget", version="1", bottle_sha256="s", revision=0, rebuild=0
+        )
+        assert tab == "tab"
+        assert calls == [(patched, "s")]
+
+
+class TestRepoGate:
+    """Tests for turning the bottle repo rung on only where it applies."""
+
+    @pytest.mark.parametrize(
+        ("platform", "repo_url", "on"),
+        [
+            (Platform("amd64", "macos", macos_major=15), "https://x", True),
+            (Platform("amd64", "macos", macos_major=15), "", False),
+            (Platform("arm64", "macos", macos_major=15), "https://x", False),
+            (Platform("amd64", "linux"), "https://x", False),
+            (None, "https://x", False),
+        ],
+    )
+    async def test_repo_tags_follow_platform_and_setting(
+        self, patched, ports, mock_env, monkeypatch, platform, repo_url, on
+    ) -> None:
+        """Test that only Intel macOS with a repo URL hands the adapter repo tags."""
+        monkeypatch.setattr(svc, "current_platform", lambda: platform)
+        monkeypatch.setattr(
+            svc,
+            "load_settings",
+            lambda: Settings(bottles=BottleSettings(repo_url=repo_url)),
+        )
+
+        await _install(["wget"], ports, env=mock_env)
+
+        assert MockOrchestrator.last is not None
+        tags = MockOrchestrator.last.kwargs["catalog"]._repo_tags
+        assert ("sequoia" in tags) is on
+
+    @pytest.mark.parametrize(
+        ("platform", "choice", "build", "on", "hint"),
+        [
+            (_INTEL, "always", False, True, "prompt/always"),
+            (_INTEL, "never", True, False, "prompt/always"),
+            (_INTEL, "prompt", False, False, "declined"),
+            (_INTEL, "prompt", True, True, "always"),
+            (_INTEL, "prompt", None, False, "always"),
+            (
+                Platform("arm64", "macos", macos_major=15),
+                "always",
+                True,
+                False,
+                "prompt/always",
+            ),
+            (Platform("amd64", "linux"), "always", True, False, "prompt/always"),
+        ],
+    )
+    async def test_source_builds_follow_platform_and_setting(
+        self, patched, ports, mock_env, monkeypatch, platform, choice, build, on, hint
+    ) -> None:
+        """Test that Intel macOS builds on `always`, or on `prompt` once agreed.
+
+        Only a `prompt` answered no counts as declined; nothing asked does not.
+        """
+        monkeypatch.setattr(svc, "current_platform", lambda: platform)
+        monkeypatch.setattr(
+            svc,
+            "load_settings",
+            lambda: Settings(intel=IntelSettings(build_from_source=choice)),
+        )
+
+        await _install(["wget"], ports, env=mock_env, build=build)
+
+        assert MockOrchestrator.last is not None
+        config = MockOrchestrator.last.kwargs["config"]
+        assert config.build_from_source is on
+        if hint == "declined":
+            assert config.build_hint.startswith("build declined")
+        else:
+            assert config.build_hint.endswith(f"intel.build_from_source {hint}")

@@ -16,7 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
-import orjson
+import msgspec
 
 from brewery.core.catalog import CaskRow
 
@@ -34,7 +34,9 @@ def config_languages(
         The languages, empty if there are none or the config is unreadable.
     """
     try:
-        config = orjson.loads((token_dir / ".metadata" / "config.json").read_bytes())
+        config = msgspec.json.decode(
+            (token_dir / ".metadata" / "config.json").read_bytes()
+        )
         found = [
             lang for part in parts for lang in config.get(part, {}).get("languages", [])
         ]

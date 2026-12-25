@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 
 from brewery.core.config import BreweryENV
 from brewery.core.decorators import log_operation
+from brewery.core.deps import outdated_group, runtime_closure
+from brewery.core.host import current_platform, is_intel_mac
 from brewery.core.models import Notes, Package, PackageKind, PackageStatus
 from brewery.core.repo import Repository
 from brewery.core.shell import run_brew
@@ -15,8 +17,12 @@ from brewery.providers import brew
 from brewery.providers.base import PackageBackend
 from brewery.providers.pipeline import run_upgrade
 from brewery.services.cask import upgrade_casks
+from brewery.services.install import preview_builds
+from brewery.services.resolve import deprecated_notes, drop_disabled
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from brewery.providers.orchestrator import InstallReport, ProgressPort
 
 UpgradeOutcome = tuple[list[Package], list[Package], Notes, Notes]
@@ -109,6 +115,47 @@ def _drop_satisfied(targets: list[Package]) -> tuple[list[Package], list[Package
     return [p for p in targets if p.name not in skip], satisfied
 
 
+def _with_outdated_links(
+    installed: list[Package], targets: list[Package]
+) -> tuple[list[Package], Notes]:
+    """Add each formula target's outdated links, holding back any that reach a pin.
+
+    A pinned link can't move with the target, and upgrading around it would leave it
+    linked against an old version; a held target's whole group stays behind; any group
+    containing one of its members reaches the same pin, so the holds are consistent.
+
+    Args:
+        installed: Every installed package, already merged.
+        targets: The packages selected for upgrade.
+
+    Returns:
+        Tuple of (targets plus their outdated links, (name, reason) per held target).
+    """
+    by_name = {p.name: p for p in installed if p.kind == PackageKind.FORMULA}
+    kept: dict[str, Package] = {}
+    held: Notes = []
+
+    for target in targets:
+        if target.kind != PackageKind.FORMULA:
+            kept.setdefault(target.name, target)
+            continue
+
+        group, pins = outdated_group(by_name, target)
+        if pins:
+            held.append(
+                (
+                    target.name,
+                    f"needs pinned {', '.join(pins)} upgraded too - unpin to upgrade",
+                )
+            )
+            continue
+
+        for pkg in group:
+            kept.setdefault(pkg.name, pkg)
+
+    return list(kept.values()), held
+
+
 def _select_targets(
     repo: Repository, installed: list[Package], names: list[str] | None, greedy: bool
 ) -> tuple[list[Package], list[Package], Notes, Notes]:
@@ -123,14 +170,26 @@ def _select_targets(
     Returns:
         Tuple of (targets, already-current packages, advisories, failures).
     """
+    satisfied: list[Package] = []
     if names is None:
-        targets, advisories = _select_outdated(repo.get_outdated(greedy=greedy))
+        targets, skipped = _select_outdated(repo.get_outdated(greedy=greedy))
 
-        return targets, [], advisories, []
+    else:
+        targets, satisfied, skipped = _select_named(repo, installed, names)
 
-    targets, satisfied, failures = _select_named(repo, installed, names)
+    # Before the links, so a disabled target moves nothing; after, as a link may be one
+    targets, disabled = drop_disabled(repo, targets)
+    targets, held = _with_outdated_links(installed, targets)
+    targets, links = drop_disabled(repo, targets)
+    links = [note for note in links if note not in disabled]
+    held = skipped + disabled + held
 
-    return targets, satisfied, [], failures
+    # A held target is skipped in a bulk upgrade, like a pin, but fails when named;
+    # a disabled link wasn't named, so never fails
+    if names is None:
+        return targets, [], held + links, []
+
+    return targets, satisfied, links, held
 
 
 def _filter_kind(
@@ -233,6 +292,61 @@ def _classify_outcome(
     return upgraded, current
 
 
+def select_upgrade(
+    repo: Repository,
+    names: list[str] | None = None,
+    kind: PackageKind | None = None,
+    greedy: bool = False,
+) -> tuple[list[Package], list[Package], Notes, Notes]:
+    """Preview what an upgrade would do: shared by the prompt and the run.
+
+    Args:
+        repo: The data facade to read installed state and aliases through.
+        names: Explicit targets, or None for "everything outdated".
+        kind: The kind to keep, or None for both.
+        greedy: With no names, also upgrade casks that update themselves.
+
+    Returns:
+        Tuple of (targets, already-current packages, advisories, failures); targets
+        include the outdated formulae linked to the named ones.
+    """
+    installed: list[Package] = repo.cache_mgr.installed_packages()
+    targets, satisfied, advisories, failures = _select_targets(
+        repo, installed, names, greedy
+    )
+    targets, satisfied = _filter_kind(targets, satisfied, kind)
+
+    return targets, satisfied, advisories, failures
+
+
+def upgrade_builds(repo: Repository, targets: list[Package]) -> dict[str, list[str]]:
+    """Formulae (and deps) that would be built when upgrading `targets`.
+
+    Walks nothing off Intel macOS, the only host that builds.
+
+    Args:
+        repo: The data facade, for the catalog and installed state.
+        targets: The packages selected for upgrade, from `select_upgrade`.
+
+    Returns:
+        Each name that would build, from the targets and the deps they'd add -> its
+        missing build deps.
+    """
+    if not is_intel_mac(current_platform()):
+        return {}
+
+    formulae = [p.name for p in targets if p.kind == PackageKind.FORMULA]
+    installed = {p.name for p in repo.cache_mgr.installed_packages(PackageKind.FORMULA)}
+    deps = runtime_closure(
+        formulae,
+        repo.catalog.runtime_deps,
+        repo.catalog.resolve_alias,
+        include_roots=False,
+    )
+
+    return preview_builds(repo, [*formulae, *(deps - installed)])
+
+
 @log_operation(event_prefix="upgrade_packages", log_args=["names", "kind"])
 async def upgrade_packages(
     repo: Repository,
@@ -245,6 +359,9 @@ async def upgrade_packages(
     cask: PackageBackend = brew.cask_backend,
     progress: ProgressPort | None = None,
     caveats: Notes | None = None,
+    build: bool | None = None,
+    hold: Collection[str] = (),
+    selected: tuple[list[Package], list[Package], Notes, Notes] | None = None,
 ) -> UpgradeOutcome:
     """Upgrade packages and report upgraded, up-to-date, advisories, failures.
 
@@ -260,8 +377,12 @@ async def upgrade_packages(
         formula: Formula backend for the per-formula brew fallback.
         cask: Cask backend for the casks brewery can't upgrade.
         progress: Optional progress sink for the native pipeline.
-        caveats: The list to add (name, text) caveats to, steps left to the user;
-            filled even when the run fails.
+        caveats: The list to add (name, text) caveats to: steps left to the user,
+            even when the run fails, and upgraded packages Homebrew has deprecated.
+        build: Whether the user agreed to build from source under `prompt`, or None
+            when nothing asked; declined, those formulae and their dependents fail.
+        hold: Formulae not to build, as the bottle repo's bottle is on its way.
+        selected: What `select_upgrade` chose for the prompt.
 
     Returns:
         Tuple of (upgraded packages, already up-to-date packages, (name, reason)
@@ -270,12 +391,9 @@ async def upgrade_packages(
     Raises:
         BrewCommandError: Propagated from provider.
     """
-    installed: list[Package] = repo.cache_mgr.installed_packages()
-    targets, satisfied, advisories, failures = _select_targets(
-        repo, installed, names, greedy
+    targets, satisfied, advisories, failures = selected or select_upgrade(
+        repo, names, kind, greedy
     )
-
-    targets, satisfied = _filter_kind(targets, satisfied, kind)
 
     formula_names = [p.name for p in targets if p.kind == PackageKind.FORMULA]
     cask_names = [p.name for p in targets if p.kind == PackageKind.CASK]
@@ -296,6 +414,8 @@ async def upgrade_packages(
                 run_brew=run_brew,
                 env=env,
                 progress=progress,
+                build=build,
+                hold=hold,
             )
         )
 
@@ -337,5 +457,6 @@ async def upgrade_packages(
         if n not in failed
     ]
     upgraded, current = _classify_outcome(touched, pre_versions, post)
+    caveats += deprecated_notes(repo, upgraded)
 
     return upgraded, current, advisories, failures + pipeline_failures

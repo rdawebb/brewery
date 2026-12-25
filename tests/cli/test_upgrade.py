@@ -44,7 +44,15 @@ def upgrades(monkeypatch):
 
         async def _upgrade(repo, names, kind, *, greedy=False, progress=None, **kwargs):
             calls.append(
-                {"names": names, "kind": kind, "greedy": greedy, "progress": progress}
+                {
+                    "names": names,
+                    "kind": kind,
+                    "greedy": greedy,
+                    "progress": progress,
+                    "build": kwargs.get("build"),
+                    "hold": kwargs.get("hold"),
+                    "selected": kwargs.get("selected"),
+                }
             )
             if raises is not None:
                 raise raises
@@ -112,8 +120,58 @@ class TestPromptBranches:
         result = run(["upgrade", "--greedy"], input="y\n")
 
         assert result.exit_code == 0
-        assert seen == [True]
+        assert seen == [True, True]  # The listing, then the selection
         assert calls[0]["greedy"] is True
+
+    def test_yes_holds_what_the_bottle_repo_is_about_to_publish(
+        self, run, upgrades, monkeypatch
+    ) -> None:
+        """Test that --yes builds unasked, but leaves a pending repo bottle to come."""
+        calls = upgrades(upgraded=[_pkg("wget")])
+        monkeypatch.setattr(
+            upgrade_mod, "upgrade_builds", lambda *a: {"node": [], "wget": []}
+        )
+        monkeypatch.setattr(
+            upgrade_mod, "pending_bottles", lambda b, **k: {"node": "26.15.0"}
+        )
+
+        result = run(["upgrade", "--yes"])
+
+        assert "from source?" not in result.output
+        assert calls[0]["build"] is True
+        assert calls[0]["hold"] == {"node"}
+        assert calls[0]["selected"] is not None
+
+    @pytest.mark.parametrize("args", [["upgrade"], ["upgrade", "wget"]])
+    def test_source_builds_are_confirmed_before_the_run(
+        self, run, upgrades, monkeypatch, args
+    ) -> None:
+        """Test that both prompt branches ask about builds and forward a decline."""
+        calls = upgrades(upgraded=[_pkg("wget")])
+        monkeypatch.setattr(upgrade_mod, "upgrade_builds", lambda *a, **k: {"wget": []})
+
+        result = run(args, input="y\nn\n")
+
+        assert "Build 1 from source?" in result.output
+        assert calls[0]["build"] is False
+
+    @pytest.mark.parametrize("args", [["upgrade"], ["upgrade", "wget"]])
+    def test_the_run_reuses_the_prompts_selection(
+        self, run, upgrades, monkeypatch, args
+    ) -> None:
+        """Test that each prompt branch selects once and hands that to the run."""
+        calls = upgrades(upgraded=[_pkg("wget")])
+        picks: list[object] = []
+        monkeypatch.setattr(
+            upgrade_mod,
+            "select_upgrade",
+            lambda *a: picks.append(([_pkg("wget")], [], [], [])) or picks[-1],
+        )
+
+        run(args, input="y\n")
+
+        assert len(picks) == 1
+        assert calls[0]["selected"] is picks[0]
 
     def test_named_packages_are_confirmed_by_name(self, run, upgrades) -> None:
         """Test that naming packages prompts with those names and nothing else."""
@@ -124,6 +182,25 @@ class TestPromptBranches:
         assert result.exit_code == 0
         assert "Upgrade: wget?" in result.output
         assert calls[0]["names"] == ["wget"]
+
+    def test_named_upgrade_lists_the_linked_formulae_it_adds(
+        self, run, upgrades, monkeypatch
+    ) -> None:
+        """Test that the outdated formulae a named upgrade pulls in show before asking."""
+        upgrades(upgraded=[_pkg("rust"), _pkg("llvm")])
+        targets = [_pkg("rust", latest="1.100.1"), _pkg("llvm", latest="23.1.7_1")]
+        monkeypatch.setattr(
+            upgrade_mod,
+            "select_upgrade",
+            lambda repo, names, kind, greedy: (targets, [], [], []),
+        )
+
+        result = run(["upgrade", "rust"], input="y\n")
+
+        assert "Would also upgrade 1 package(s)" in result.output
+        assert "llvm → 23.1.7_1" in result.output
+        assert "rust →" not in result.output
+        assert result.output.index("llvm") < result.output.index("Upgrade: rust?")
 
     def test_declining_a_named_upgrade_does_nothing(self, run, upgrades) -> None:
         """Test that answering no to a named upgrade never reaches the service."""

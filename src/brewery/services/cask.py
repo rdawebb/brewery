@@ -54,6 +54,7 @@ from brewery.providers.caskroom import (
 from brewery.providers.downloader import NO_CHECK, BottleRef, Downloader
 from brewery.providers.orchestrator import NULL_PROGRESS, Outcome, ProgressPort
 from brewery.providers.pipeline import PIPELINE_TIMEOUT, run_install
+from brewery.services.resolve import disabled_note
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
@@ -63,6 +64,9 @@ if TYPE_CHECKING:
     from brewery.core.repo import Repository
 
 log: BreweryLogger = get_logger(name=__name__)
+
+# The rows of the casks an install takes, deps before dependents, and those refused
+CaskPlan = tuple[dict[str, CaskRow], list[str], dict[str, str]]
 
 # Matching native install concurrency limit
 _BREW_CONCURRENCY = 8
@@ -77,15 +81,19 @@ async def install_casks(
     env: BreweryENV | None = None,
     progress: ProgressPort | None = None,
     formulae: list[str] | None = None,
+    old_kegs: dict[str, Path] | None = None,
     caveats: Notes | None = None,
+    plan: CaskPlan | None = None,
+    build: bool | None = None,
+    hold: Collection[str] = (),
 ) -> Notes:
     """Install every named cask, natively where possible, the rest through brew.
 
     Casks already installed are skipped. A cask's `depends_on cask` is installed
     natively first, and its `depends_on formula` through the formula pipeline; a
     cask whose native install or dependencies fail goes to brew, which then installs
-    those dependencies; a cask another process has locked, or whose macOS or arch
-    requirement this host fails, is left alone.
+    those dependencies; a cask another process has locked, that Homebrew has disabled,
+    or whose macOS or arch requirement this host fails, is left alone.
 
     The formula pipeline runs alongside the casks, in the same display: only a cask
     needing a formula itself, or through a cask it depends on, waits for it.
@@ -99,12 +107,17 @@ async def install_casks(
         progress: Optional progress sink.
         formulae: Formulae requested with the casks, installed in the same run as
             the casks' formula dependencies.
+        old_kegs: Installed formulae the formula run upgrades -> current keg.
         caveats: The list to add a (token, text) caveat to, per cask leaving a step
             to the user; filled even when the run fails.
+        plan: The plan `cask_formulae` made for exactly `names`, walked if omitted.
+        build: Whether the user agreed to build from source under `prompt`,
+            or None when nothing asked.
+        hold: Formulae not to build, as the bottle repo's bottle is on its way.
 
     Returns:
-        A (token, reason) note per cask left alone because it was locked or the
-        host fails its requirements, or that brew failed to install, and per
+        A (token, reason) note per cask left alone because it was locked, disabled
+        or the host fails its requirements, or that brew failed to install, and per
         formula that didn't install.
     """
     env = env or get_brewery_env()
@@ -116,42 +129,11 @@ async def install_casks(
     installed = {p.name for p in repo.cache_mgr.installed_packages(PackageKind.CASK)}
     requested = [n for n in dict.fromkeys(names) if n not in installed]
 
-    rows: dict[str, CaskRow] = {}
-    order: list[str] = []  # Dependencies before their dependents
-
-    def visit(token: str) -> None:
-        """Visit a cask and its dependencies, recording the order to install them in."""
-        if token in rows or token in installed:
-            return
-
-        if (row := repo.catalog.get_cask(token)) is None:
-            return  # brew reports the unknown name
-
-        if row.language_variations:
-            row = localise(row, [*opts.languages, *system_languages()])
-
-        rows[token] = row
-        for dep in _depends(row, "cask"):
-            visit(dep)
-        order.append(token)
-
-    for token in requested:
-        visit(token)
-
-    # brew would refuse these too, and their dependents, so they fail rather than fall back
-    unmet: dict[str, str] = {}
-
-    for t in order:  # Dependencies first, so theirs are already in
-        if reason := unmet_requirement(rows[t], plat):
-            unmet[t] = reason
-
-        elif dep := next((d for d in _depends(rows[t], "cask") if d in unmet), None):
-            unmet[t] = f"depends on cask {dep}, which {unmet[dep]}"
-
+    rows, order, unmet = plan or _plan(repo, requested, installed, opts, plat)
     notes.extend((t, unmet[t]) for t in requested if t in unmet)
     reasons = {t: unmet.get(t) or _brew_reason(rows[t], opts, plat) for t in order}
 
-    if any(needs_sudo(rows[t].artifacts) for t in order):
+    if any(needs_sudo(rows[t].artifacts) for t in order if t not in unmet):
         await validate()  # Before any display, rather than mid-way through it
 
     # Casks needing a formula, directly or through a cask dependency, wait for it
@@ -174,11 +156,15 @@ async def install_casks(
     async with _downloads(env, progress, total) as (downloader, fetches):
         formula_run = asyncio.create_task(
             _install_formulae(
-                [*dict.fromkeys([*(formulae or []), *formula_deps])],
+                formulae or [],
+                formula_deps,
+                old_kegs,
                 repo=repo,
                 formula=formula,
                 env=env,
                 progress=progress,
+                build=build,
+                hold=hold,
             )
         )
         fetches.append(formula_run)  # Cancelled with the downloads on a failure
@@ -353,6 +339,105 @@ async def _brew_one(
     progress.finish(token, outcome.value)
 
 
+def _plan(
+    repo: Repository,
+    tokens: list[str],
+    installed: Collection[str],
+    opts: CaskOpts,
+    plat: Platform | None,
+) -> CaskPlan:
+    """The casks installing `tokens` takes, and those brew would refuse.
+
+    Args:
+        repo: The data facade, for the catalog.
+        tokens: The cask tokens asked for.
+        installed: The installed casks, which are skipped.
+        opts: The parsed `HOMEBREW_CASK_OPTS`, for the languages to localise to.
+        plat: The host platform, from `current_platform()`.
+
+    Returns:
+        Tuple of (token -> localised catalog row, the tokens with dependencies before
+        their dependents, token -> why it's refused, itself or through a cask it
+        depends on: disabled by Homebrew, or a requirement this host fails).
+    """
+    rows: dict[str, CaskRow] = {}
+    order: list[str] = []
+
+    def visit(token: str) -> None:
+        """Visit a cask and its dependencies, recording the order to install them in."""
+        if token in rows or token in installed:
+            return
+
+        if (row := repo.catalog.get_cask(token)) is None:
+            return  # brew reports the unknown name
+
+        if row.language_variations:
+            row = localise(row, [*opts.languages, *system_languages()])
+
+        rows[token] = row
+        for dep in _depends(row, "cask"):
+            visit(dep)
+
+        order.append(token)
+
+    for token in tokens:
+        visit(token)
+
+    # brew would refuse these too, and their dependents, so they fail rather than fall back
+    unmet: dict[str, str] = {}
+
+    for t in order:  # Dependencies first, so theirs are already in
+        if note := disabled_note(rows[t]):
+            unmet[t] = f"is {note}"
+
+        elif reason := unmet_requirement(rows[t], plat):
+            unmet[t] = reason
+
+        elif dep := next((d for d in _depends(rows[t], "cask") if d in unmet), None):
+            unmet[t] = f"depends on cask {dep}, which {unmet[dep]}"
+
+    return rows, order, unmet
+
+
+def cask_formulae(
+    repo: Repository, casks: list[str]
+) -> tuple[dict[str, list[str]], CaskPlan]:
+    """The `depends_on formula` names each cask pours, through the casks it depends on.
+
+    As `install_casks` pours them: only the native casks' formulae, so none for an
+    installed cask, one going to brew (which installs them itself), or one disabled or
+    failing a host requirement, itself or through a cask it depends on.
+
+    Args:
+        repo: The data facade, for the catalog and installed state.
+        casks: The cask tokens the caller asked for.
+
+    Returns:
+        Tuple of (cask token -> the formula names it would pour, or none, the plan,
+        for `install_casks` to reuse).
+    """
+    opts = read_cask_opts(os.environ.get("HOMEBREW_CASK_OPTS", ""))
+    plat = current_platform()
+    installed = {p.name for p in repo.cache_mgr.installed_packages(PackageKind.CASK)}
+    rows, order, unmet = plan = _plan(repo, casks, installed, opts, plat)
+
+    native = [
+        t for t in order if t not in unmet and not _brew_reason(rows[t], opts, plat)
+    ]
+
+    needs = {
+        token: [
+            f
+            for t in native
+            if t in {token, *_cask_deps(token, rows)}
+            for f in _depends(rows[t], "formula")
+        ]
+        for token in casks
+    }
+
+    return needs, plan
+
+
 def _cask_deps(token: str, rows: dict[str, CaskRow]) -> set[str]:
     """Every cask `token` depends on, directly or not, among `rows`.
 
@@ -492,41 +577,54 @@ def _blocked(row: CaskRow, done: set[str], failed_formulae: Collection[str]) -> 
 
 async def _install_formulae(
     names: list[str],
+    deps: list[str],
+    old_kegs: dict[str, Path] | None,
     *,
     repo: Repository,
     formula: PackageBackend,
     env: BreweryENV,
     progress: ProgressPort,
+    build: bool | None,
+    hold: Collection[str],
 ) -> dict[str, str]:
     """Install formulae for casks, and any requested with them, through the pipeline.
 
     Args:
-        names: The formula names.
+        names: The formula names requested with the casks.
+        deps: The casks' `depends_on formula` names, installed not on request.
+        old_kegs: Installed formulae to upgrade in the same run -> current keg.
         repo: The data facade.
         formula: Formula backend for the pipeline's brew fallback.
         env: Brewery environment.
         progress: The progress sink.
+        build: Whether the user agreed to build from source under `prompt`,
+            or None when nothing asked.
+        hold: Formulae not to build, as the bottle repo's bottle is on its way.
 
     Returns:
         Each name that didn't install, with why.
     """
-    if not names:
+    if not names and not deps and not old_kegs:
         return {}
 
     try:
         report = await run_install(
             names,
+            deps=deps,
+            old_kegs=old_kegs,
             catalog=repo.catalog,
             cache_mgr=repo.cache_mgr,
             formula=formula,
             run_brew=run_brew,
             env=env,
             progress=progress,
+            build=build,
+            hold=hold,
         )
 
     except BrewError as exc:
         log.warning(event="cask_formula_deps_failed", error=str(exc))
-        return dict.fromkeys(names, str(exc))
+        return dict.fromkeys([*names, *deps], str(exc))
 
     repo.cache_mgr.invalidate()
     return {n: report.errors.get(n, "install failed") for n in report.failed}

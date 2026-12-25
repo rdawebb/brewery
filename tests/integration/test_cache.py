@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import orjson
+import msgspec
 import pytest
 
 from brewery.core import cache as cache_mod
@@ -265,7 +265,7 @@ class TestAttachSizes:
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         attach_sizes([_record("a", str(a))], cache_dir=cache_dir)
-        data = orjson.loads((cache_dir / "keg_sizes.json").read_bytes())
+        data = msgspec.json.decode((cache_dir / "keg_sizes.json").read_bytes())
         assert "a" in data
 
     def test_cache_hit_skips_measurement(self, kegs, tmp_path, monkeypatch) -> None:
@@ -328,7 +328,7 @@ class TestAttachSizes:
         # "b" is uninstalled, so the next run has nothing to keep its entry for
         shutil.rmtree(b)
         attach_sizes([_record("a", str(a))], cache_dir=cache_dir)
-        data = orjson.loads((cache_dir / "keg_sizes.json").read_bytes())
+        data = msgspec.json.decode((cache_dir / "keg_sizes.json").read_bytes())
         assert "a" in data
         assert "b" not in data
 
@@ -340,7 +340,7 @@ class TestAttachSizes:
         attach_sizes([_record("a", str(a)), _record("b", str(b))], cache_dir=cache_dir)
 
         attach_sizes([_record("a", str(a))], cache_dir=cache_dir)
-        data = orjson.loads((cache_dir / "keg_sizes.json").read_bytes())
+        data = msgspec.json.decode((cache_dir / "keg_sizes.json").read_bytes())
         assert "b" in data, "a keg that is still installed was evicted"
 
     def test_an_empty_record_list_keeps_the_cache(self, kegs, tmp_path) -> None:
@@ -351,7 +351,7 @@ class TestAttachSizes:
         attach_sizes([_record("a", str(a)), _record("b", str(b))], cache_dir=cache_dir)
 
         attach_sizes([], cache_dir=cache_dir)
-        data = orjson.loads((cache_dir / "keg_sizes.json").read_bytes())
+        data = msgspec.json.decode((cache_dir / "keg_sizes.json").read_bytes())
         assert set(data) == {"a", "b"}
 
     def test_du_failure_does_not_evict_the_previous_size(
@@ -376,7 +376,7 @@ class TestAttachSizes:
         monkeypatch.setattr(keg_sizes_mod.subprocess, "run", _fail)
         attach_sizes([_record("a", str(a))], cache_dir=cache_dir)
 
-        data = orjson.loads((cache_dir / "keg_sizes.json").read_bytes())
+        data = msgspec.json.decode((cache_dir / "keg_sizes.json").read_bytes())
         assert "a" in data
 
     def test_size_cache_is_written_atomically(
@@ -414,7 +414,7 @@ class TestAttachSizes:
         cache_dir.mkdir()
         mtime_ns = a.stat().st_mtime_ns
         (cache_dir / "keg_sizes.json").write_bytes(
-            orjson.dumps({"a": [mtime_ns, 4242]})
+            msgspec.json.encode({"a": [mtime_ns, 4242]})
         )
 
         rec = _record("a", str(a))

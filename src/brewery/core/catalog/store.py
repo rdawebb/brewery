@@ -7,14 +7,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
 
-import orjson
+import msgspec
 
 from brewery.core.config import ensure_cache_dir
 from brewery.core.logging import BreweryLogger, get_logger
 
 log: BreweryLogger = get_logger(name=__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 9
 
 _DB_FILENAME = "catalog.db"
 
@@ -29,13 +29,17 @@ CREATE TABLE formula (
     version_scheme INTEGER NOT NULL DEFAULT 0,
     keg_only       INTEGER NOT NULL DEFAULT 0,
     has_service    INTEGER NOT NULL DEFAULT 0,  -- formula ships a `service` block
-    post_install   INTEGER NOT NULL DEFAULT 0,  -- gates the `brew postinstall` hook
+    post_install   INTEGER NOT NULL DEFAULT 0,  -- gates the post-install hook
+    post_install_steps TEXT,                    -- JSON; run natively when known
     bottle_url     TEXT,                        -- resolved for the current platform tag
     bottle_sha256  TEXT,
     bottle_cellar  TEXT,                        -- :any_skip_relocation | :any | <path>
     bottle_rebuild INTEGER NOT NULL DEFAULT 0,
     deprecated     INTEGER NOT NULL DEFAULT 0,
-    disabled       INTEGER NOT NULL DEFAULT 0
+    disabled       INTEGER NOT NULL DEFAULT 0,
+    status_reason  TEXT,                        -- why disabled, else deprecated: brew's key or text
+    replacement    TEXT,                        -- `brewery install` args, when disabled/deprecated
+    disable_date   TEXT                         -- ISO date, may be in the future
 );
 
 CREATE TABLE cask (
@@ -54,7 +58,10 @@ CREATE TABLE cask (
     url_specs    TEXT,            -- JSON; git, header and POST download options
     language_variations TEXT,     -- JSON; per-locale url/sha256 overrides
     deprecated   INTEGER NOT NULL DEFAULT 0,
-    disabled     INTEGER NOT NULL DEFAULT 0
+    disabled     INTEGER NOT NULL DEFAULT 0,
+    status_reason TEXT,           -- as in `formula`
+    replacement  TEXT,            -- as in `formula`
+    disable_date TEXT             -- as in `formula`
 );
 
 CREATE TABLE deps (
@@ -63,7 +70,6 @@ CREATE TABLE deps (
     kind TEXT NOT NULL DEFAULT 'runtime',
     PRIMARY KEY (pkg, dep, kind)
 );
-CREATE INDEX idx_deps_dep ON deps(dep);   -- reverse lookup: who needs X
 
 CREATE TABLE alias (alias TEXT PRIMARY KEY, name TEXT NOT NULL);
 
@@ -72,6 +78,19 @@ CREATE VIRTUAL TABLE formula_fts
 
 CREATE VIRTUAL TABLE cask_fts
     USING fts5(token, name, desc, content='cask', content_rowid='rowid');
+
+-- Bottles from the brewery bottle repo's index.json (Intel macOS only)
+CREATE TABLE repo_bottle (
+    name       TEXT PRIMARY KEY,
+    version    TEXT NOT NULL,
+    revision   INTEGER NOT NULL DEFAULT 0,
+    rebuild    INTEGER NOT NULL DEFAULT 0,
+    sha256     TEXT NOT NULL,
+    cellar     TEXT,              -- :any_skip_relocation | :any | <path>
+    image      TEXT NOT NULL,     -- GHCR image under the index's root_url
+    source_url TEXT,
+    tab        TEXT               -- JSON; BottleTabInfo fields
+);
 
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 """
@@ -89,12 +108,16 @@ _FORMULA_COLUMNS: tuple[str, ...] = (
     "keg_only",
     "has_service",
     "post_install",
+    "post_install_steps",
     "bottle_url",
     "bottle_sha256",
     "bottle_cellar",
     "bottle_rebuild",
     "deprecated",
     "disabled",
+    "status_reason",
+    "replacement",
+    "disable_date",
 )
 _CASK_COLUMNS: tuple[str, ...] = (
     "token",
@@ -113,11 +136,26 @@ _CASK_COLUMNS: tuple[str, ...] = (
     "language_variations",
     "deprecated",
     "disabled",
+    "status_reason",
+    "replacement",
+    "disable_date",
+)
+
+_REPO_BOTTLE_COLUMNS: tuple[str, ...] = (
+    "name",
+    "version",
+    "revision",
+    "rebuild",
+    "sha256",
+    "cellar",
+    "image",
+    "source_url",
+    "tab",
 )
 
 
 def _upsert_sql(table: str, columns: tuple[str, ...]) -> str:
-    """Build an ``INSERT OR REPLACE`` with named placeholders for a table.
+    """Build an `INSERT OR REPLACE` with named placeholders for a table.
 
     Args:
         table: The table name to insert into.
@@ -152,6 +190,13 @@ class FormulaRow:
     bottle_rebuild: int
     deprecated: bool
     disabled: bool
+    post_install_steps: Any | None = None  # parsed JSON (list) or None
+    repo_bottle: bool = False  # The bottle repo's bottle stands in for core's
+    status_reason: str | None = (
+        None  # Why disabled, else deprecated: brew's key or text
+    )
+    replacement: str | None = None  # `brewery install` args, when either
+    disable_date: str | None = None  # ISO date, may be in the future
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +219,24 @@ class CaskRow:
     language_variations: Any | None
     deprecated: bool
     disabled: bool
+    status_reason: str | None = None  # As in `FormulaRow`
+    replacement: str | None = None
+    disable_date: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RepoBottleRow:
+    """A bottle from the brewery bottle repo, with its blob URL resolved."""
+
+    name: str
+    version: str
+    revision: int
+    rebuild: int
+    sha256: str
+    cellar: str | None
+    url: str  # <root_url>/<image>/blobs/sha256:<sha256>
+    tag: str  # The bottle tag the repo builds for, e.g. "sequoia"
+    tab: Any | None  # Parsed JSON (dict) or None
 
 
 def _json_or_none(value: str | None) -> Any | None:
@@ -189,9 +252,9 @@ def _json_or_none(value: str | None) -> Any | None:
         return None
 
     try:
-        return orjson.loads(value)
+        return msgspec.json.decode(value)
 
-    except orjson.JSONDecodeError:
+    except msgspec.DecodeError:
         log.warning(event="catalog_json_decode_failed", raw=value[:120])
         return None
 
@@ -216,12 +279,16 @@ def _formula_from_row(row: sqlite3.Row) -> FormulaRow:
         keg_only=bool(row["keg_only"]),
         has_service=bool(row["has_service"]),
         post_install=bool(row["post_install"]),
+        post_install_steps=_json_or_none(row["post_install_steps"]),
         bottle_url=row["bottle_url"],
         bottle_sha256=row["bottle_sha256"],
         bottle_cellar=row["bottle_cellar"],
         bottle_rebuild=row["bottle_rebuild"],
         deprecated=bool(row["deprecated"]),
         disabled=bool(row["disabled"]),
+        status_reason=row["status_reason"],
+        replacement=row["replacement"],
+        disable_date=row["disable_date"],
     )
 
 
@@ -251,6 +318,9 @@ def _cask_from_row(row: sqlite3.Row) -> CaskRow:
         language_variations=_json_or_none(row["language_variations"]),
         deprecated=bool(row["deprecated"]),
         disabled=bool(row["disabled"]),
+        status_reason=row["status_reason"],
+        replacement=row["replacement"],
+        disable_date=row["disable_date"],
     )
 
 
@@ -445,23 +515,8 @@ class Catalog:
 
         return {row["token"]: _cask_from_row(row) for row in rows}
 
-    def deps_of(self, name: str) -> list[str]:
-        """Return the direct dependency names of a formula.
-
-        Args:
-            name: Formula name.
-
-        Returns:
-            Sorted list of dependency names (empty if none/unknown).
-        """
-        rows = self._conn.execute(
-            "SELECT DISTINCT dep FROM deps WHERE pkg = ? ORDER BY dep", (name,)
-        ).fetchall()
-
-        return [row["dep"] for row in rows]
-
     def runtime_deps(self, name: str) -> list[str]:
-        """Return the runtime dependency names of a formula.
+        """Return the direct runtime dependency names of a formula.
 
         Args:
             name: Formula name.
@@ -469,30 +524,35 @@ class Catalog:
         Returns:
             Sorted list of runtime dependency names (empty if none/unknown).
         """
+        return self._deps(name, kind="runtime")
+
+    def build_deps(self, name: str) -> list[str]:
+        """Return the direct build dependency names of a formula.
+
+        Args:
+            name: Formula name.
+
+        Returns:
+            Sorted list of build dependency names (empty if none/unknown).
+        """
+        return self._deps(name, kind="build")
+
+    def _deps(self, name: str, *, kind: str) -> list[str]:
+        """Return the direct dependency names of one kind.
+
+        Args:
+            name: Formula name.
+            kind: The kind of dependency, "runtime" or "build".
+
+        Returns:
+            Sorted list of dependency names (empty if none/unknown).
+        """
         rows = self._conn.execute(
-            "SELECT DISTINCT dep FROM deps WHERE pkg = ? AND kind = 'runtime' ORDER BY dep",
-            (name,),
+            "SELECT dep FROM deps WHERE pkg = ? AND kind = ? ORDER BY dep",
+            (name, kind),
         ).fetchall()
 
         return [row["dep"] for row in rows]
-
-    def used_by(self, name: str) -> list[str]:
-        """Return the names of formulae that depend on the given package.
-
-        Uses the reverse index on deps(dep). This is the catalog view of
-        reverse dependencies (every dependent, installed or not).
-
-        Args:
-            name: Dependency name to look up dependents for.
-
-        Returns:
-            Sorted list of dependent package names.
-        """
-        rows = self._conn.execute(
-            "SELECT DISTINCT pkg FROM deps WHERE dep = ? ORDER BY pkg", (name,)
-        ).fetchall()
-
-        return [row["pkg"] for row in rows]
 
     def resolve_alias(self, name: str) -> str:
         """Resolve a possible alias to its canonical formula name.
@@ -579,8 +639,8 @@ class Catalog:
 
         Args:
             formulae: Formula column dicts (keys = formula columns).
-            deps: Dep edge dicts with keys ``pkg``, ``dep``, ``kind``.
-            aliases: Alias dicts with keys ``alias``, ``name``.
+            deps: Dep edge dicts with keys `pkg`, `dep`, `kind`.
+            aliases: Alias dicts with keys `alias`, `name`.
         """
         formula_sql: str = _upsert_sql("formula", _FORMULA_COLUMNS)
         with self._conn:
@@ -621,6 +681,58 @@ class Catalog:
             self._conn.execute("INSERT INTO cask_fts(cask_fts) VALUES('rebuild')")
 
         log.info(event="catalog_casks_written", casks=len(casks))
+
+    def write_repo_bottles(
+        self, bottles: list[dict[str, Any]], root_url: str, tag: str
+    ) -> None:
+        """Replace the bottle repo's rows and its index-level values atomically.
+
+        Args:
+            bottles: Repo bottle column dicts (keys = repo_bottle columns).
+            root_url: The GHCR base the index's images live under.
+            tag: The bottle tag the repo builds for, e.g. "sequoia".
+        """
+        sql: str = _upsert_sql("repo_bottle", _REPO_BOTTLE_COLUMNS)
+        upsert_meta = (
+            "INSERT INTO meta(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+        )
+        with self._conn:
+            self._conn.execute("DELETE FROM repo_bottle")
+            self._conn.executemany(sql, bottles)
+            self._conn.execute(upsert_meta, ("bottles_root_url", root_url))
+            self._conn.execute(upsert_meta, ("bottles_tag", tag))
+
+        log.info(event="catalog_repo_bottles_written", bottles=len(bottles))
+
+    def get_repo_bottle(self, name: str) -> RepoBottleRow | None:
+        """Get the bottle repo's entry for a formula.
+
+        Args:
+            name: The canonical formula name.
+
+        Returns:
+            The repo bottle, or None if the repo holds none for the formula.
+        """
+        row = self._conn.execute(
+            "SELECT * FROM repo_bottle WHERE name = ?", (name,)
+        ).fetchone()
+        root_url = self.get_meta("bottles_root_url")
+        tag = self.get_meta("bottles_tag")
+        if row is None or root_url is None or tag is None:
+            return None
+
+        return RepoBottleRow(
+            name=row["name"],
+            version=row["version"],
+            revision=row["revision"],
+            rebuild=row["rebuild"],
+            sha256=row["sha256"],
+            cellar=row["cellar"],
+            url=f"{root_url}/{row['image']}/blobs/sha256:{row['sha256']}",
+            tag=tag,
+            tab=_json_or_none(row["tab"]),
+        )
 
     def get_meta(self, key: str) -> str | None:
         """Read a value from the meta table.

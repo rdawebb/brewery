@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from urllib.parse import quote
 
 import httpx2
 
 from brewery import __version__
+from brewery.core.catalog.parser import load_repo_bottles
 from brewery.core.errors import CatalogFetchError
+from brewery.core.host import Platform, current_platform, is_intel_mac
 from brewery.core.logging import BreweryLogger, get_logger
+from brewery.core.settings import load_settings
+
+if TYPE_CHECKING:
+    from brewery.core.catalog.store import Catalog
 
 log: BreweryLogger = get_logger(name=__name__)
 
@@ -42,7 +49,7 @@ class _HttpClient(Protocol):
 class CatalogFeed:
     """One upstream catalog feed and the meta keys its validators live under."""
 
-    name: str  # "formula" | "cask"
+    name: str  # "formula" | "cask" | "bottles"
     url: str
     etag_key: str
     last_modified_key: str
@@ -70,6 +77,39 @@ CASK_FEED = CatalogFeed(
     last_modified_key="cask_last_modified",
 )
 FEEDS: tuple[CatalogFeed, ...] = (FORMULA_FEED, CASK_FEED)
+
+
+def repo_feed(repo_url: str) -> CatalogFeed:
+    """The brewery bottle repo's index feed.
+
+    Args:
+        repo_url: The repo's base URL, without a trailing slash.
+
+    Returns:
+        The feed for the repo's `index.json`.
+    """
+    return CatalogFeed(
+        name="bottles",
+        url=f"{repo_url}/index.json",
+        etag_key="bottles_etag",
+        last_modified_key="bottles_last_modified",
+    )
+
+
+def feeds_for(platform: Platform | None, repo_url: str) -> tuple[CatalogFeed, ...]:
+    """The feeds to refresh: the upstream ones, plus the bottle repo on Intel macOS.
+
+    Args:
+        platform: The host platform, or None if unresolvable.
+        repo_url: The `bottles.repo_url` setting; blank turns the repo off.
+
+    Returns:
+        The feeds to refresh, in order.
+    """
+    if repo_url and is_intel_mac(platform):
+        return (*FEEDS, repo_feed(repo_url))
+
+    return FEEDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +260,38 @@ async def fetch_single_formula(
         )
 
     return response.content
+
+
+def recheck_repo(catalog: Catalog) -> bool:
+    """Fetch the bottle repository feed, regardless of when it was last checked.
+
+    The repository may publish a bottle after core bumps its formula, so a recent
+    check can miss the update; if fetching fails, the catalog is left unchanged.
+
+    Args:
+        catalog: The catalog store to refresh.
+
+    Returns:
+        True if the feed reports a change; otherwise, False; a changed feed is
+            loaded into the catalog only if the response includes a body.
+    """
+    url = load_settings().bottles.repo_url
+    if not (url and is_intel_mac(current_platform())):
+        return False
+
+    feed = repo_feed(url)
+    try:
+        result = asyncio.run(fetch_feed(feed, *read_validators(catalog, feed)))
+        if result.modified and result.body is not None:
+            load_repo_bottles(catalog, result.body)
+
+        store_validators(catalog, result)
+
+    except CatalogFetchError as e:
+        log.warning(event="repo_recheck_failed", error=str(e))
+        return False
+
+    return result.modified
 
 
 def read_validators(

@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-import orjson
+import msgspec
 
 from brewery.core.catalog import CaskRow
 from brewery.core.config import BreweryENV
@@ -522,7 +522,9 @@ def read_receipt(token_dir: Path) -> dict[str, Any] | None:
         The receipt, or None if it's missing or unreadable.
     """
     try:
-        receipt = orjson.loads((token_dir / ".metadata" / RECEIPT_NAME).read_bytes())
+        receipt = msgspec.json.decode(
+            (token_dir / ".metadata" / RECEIPT_NAME).read_bytes()
+        )
 
     except (OSError, ValueError):
         return None
@@ -1081,7 +1083,9 @@ def _installed(token_dir: Path) -> tuple[str, dict[str, Any]]:
         raise CellarError(f"{token_dir.name} has no installed version", path=token_dir)
 
     try:
-        config = orjson.loads((token_dir / ".metadata" / "config.json").read_bytes())
+        config = msgspec.json.decode(
+            (token_dir / ".metadata" / "config.json").read_bytes()
+        )
 
     except (OSError, ValueError):
         config = {}
@@ -1151,7 +1155,7 @@ def _installed_specs(token_dir: Path, version: str) -> Mapping[str, Any] | None:
         return None
 
     try:
-        caskfile = orjson.loads(newest.read_bytes())
+        caskfile = msgspec.json.decode(newest.read_bytes())
 
     except (OSError, ValueError):
         return None

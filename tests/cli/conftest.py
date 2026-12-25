@@ -54,7 +54,7 @@ def cli(monkeypatch, repo) -> CliRunner:
     """
 
     @contextmanager
-    def _fake_repository():
+    def _fake_repository(**_kwargs):
         yield repo
 
     missing: list[str] = []

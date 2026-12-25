@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-import orjson
+import msgspec
 
 from brewery.core.catalog import Catalog
 from brewery.core.config import BreweryENV, ensure_cache_dir, get_brewery_env
@@ -114,9 +114,9 @@ class Cache:
             ) from e
 
         try:
-            data: Any = orjson.loads(raw)
+            data: Any = msgspec.json.decode(raw)
 
-        except orjson.JSONDecodeError:
+        except msgspec.DecodeError:
             log.warning(
                 event="cache_corrupted",
                 key=key,
@@ -154,7 +154,9 @@ class Cache:
         start: float = time.perf_counter()
 
         try:
-            f.write_bytes(orjson.dumps({"_ts": now, "_token": token, "value": value}))
+            f.write_bytes(
+                msgspec.json.encode({"_ts": now, "_token": token, "value": value})
+            )
             duration_ms = int((time.perf_counter() - start) * 1000)
             log.info(
                 event="cache_set",

@@ -262,7 +262,7 @@ def fixture_text() -> dict[str, str]:
     """
     return {
         name: (FIXTURE_DIR / f"{name}.json").read_text()
-        for name in ("formula", "cask", "outdated")
+        for name in ("formula", "cask", "outdated", "index")
     }
 
 
@@ -276,9 +276,9 @@ def fixture_json(fixture_text) -> dict[str, dict]:
     Returns:
         The parsed JSON data.
     """
-    import orjson
+    import msgspec
 
-    return {k: orjson.loads(v) for k, v in fixture_text.items()}
+    return {k: msgspec.json.decode(v) for k, v in fixture_text.items()}
 
 
 @pytest.fixture
@@ -329,12 +329,16 @@ def catalog(fixture_json) -> Generator[Catalog, None, None]:
             "keg_only": int(f.get("keg_only", False)),
             "has_service": int(bool(f.get("service"))),
             "post_install": int(bool(f.get("post_install_caveat"))),
+            "post_install_steps": None,
             "bottle_url": None,
             "bottle_sha256": None,
             "bottle_cellar": None,
             "bottle_rebuild": 0,
             "deprecated": int(f.get("deprecated", False)),
             "disabled": int(f.get("disabled", False)),
+            "status_reason": None,
+            "replacement": None,
+            "disable_date": None,
         }
         for f in formula_data["formulae"]
     ]
