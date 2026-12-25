@@ -10,8 +10,7 @@ import sys
 import pytest
 
 from brewery.core.errors import CellarError
-from brewery.providers import cask_steps
-from brewery.providers.cask_steps import context, run_steps, unsupported
+from brewery.providers.steps import context, files, run_steps, runner, unsupported
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "darwin", reason="native casks are macOS-only"
@@ -259,15 +258,13 @@ def test_set_ownership_falls_back_to_sudo_and_names_app_management(
     """Test the sudo retry with the context's user, and the App Management hint."""
     (ctx.roots["staged_path"] / "Foo.app").mkdir()
     calls = []
-    monkeypatch.setattr(
-        cask_steps.subprocess, "run", lambda cmd, **_: _done(returncode=1)
-    )
+    monkeypatch.setattr(files.subprocess, "run", lambda cmd, **_: _done(returncode=1))
 
     def sudo(*cmd, check=True):
         calls.append(cmd)
         return _done(returncode=1, stderr=b"chown: Foo.app: Operation not permitted")
 
-    monkeypatch.setattr(cask_steps, "run_sudo", sudo)
+    monkeypatch.setattr(files, "run_sudo", sudo)
     step = {
         "type": "set_ownership",
         "paths": [{"base": "staged_path", "path": "Foo.app"}],
@@ -289,11 +286,9 @@ def test_set_ownership_sudo_success_is_enough(ctx, monkeypatch) -> None:
     """Test that a plain `chown` failing and sudo succeeding raises nothing."""
     (ctx.roots["staged_path"] / "Foo.app").mkdir()
     calls = []
+    monkeypatch.setattr(files.subprocess, "run", lambda cmd, **_: _done(returncode=1))
     monkeypatch.setattr(
-        cask_steps.subprocess, "run", lambda cmd, **_: _done(returncode=1)
-    )
-    monkeypatch.setattr(
-        cask_steps, "run_sudo", lambda *cmd, check=True: calls.append(cmd) or _done()
+        files, "run_sudo", lambda *cmd, check=True: calls.append(cmd) or _done()
     )
     step = {
         "type": "set_ownership",
@@ -310,11 +305,11 @@ def test_terminate_process_stops_once_it_succeeds(ctx, monkeypatch) -> None:
     codes = iter([1, 0, 0])
     calls, sleeps = [], []
     monkeypatch.setattr(
-        cask_steps.subprocess,
+        runner.subprocess,
         "run",
         lambda cmd, **_: calls.append(cmd) or _done(returncode=next(codes)),
     )
-    monkeypatch.setattr(cask_steps.time, "sleep", sleeps.append)
+    monkeypatch.setattr(runner.time, "sleep", sleeps.append)
     step = {"type": "terminate_process", "name": "Foo", "attempts": 3}
 
     run_steps([step], ctx)
@@ -327,11 +322,11 @@ def test_terminate_process_retries_then_must_succeed(ctx, monkeypatch) -> None:
     """Test `pkill -f` for a full match, retried a second apart, then an error."""
     calls, sleeps = [], []
     monkeypatch.setattr(
-        cask_steps.subprocess,
+        runner.subprocess,
         "run",
         lambda cmd, **_: calls.append(cmd) or _done(returncode=1),
     )
-    monkeypatch.setattr(cask_steps.time, "sleep", sleeps.append)
+    monkeypatch.setattr(runner.time, "sleep", sleeps.append)
     step = {
         "type": "terminate_process",
         "name": "{{token}} helper",
@@ -359,7 +354,7 @@ def test_run_expands_args_and_env(ctx, monkeypatch) -> None:
         )
         return b""
 
-    monkeypatch.setattr(cask_steps, "run_script", run_script)
+    monkeypatch.setattr(runner, "run_script", run_script)
     step = {
         "type": "run",
         "command": {"path": "{{token}}-setup"},
@@ -396,7 +391,7 @@ def test_delete_keychain_certificate_filters_by_hash(
             deleted.append(cmd[-1])
         return _done(stdout=f"SHA-256 hash: aa11\nSHA-256 hash: {want}\n".encode())
 
-    monkeypatch.setattr(cask_steps, "run_sudo", sudo)
+    monkeypatch.setattr(runner, "run_sudo", sudo)
     step = {"type": "delete_keychain_certificate", "name": "Foo CA"}
     if matching:
         step["matching_certificate"] = {"base": "staged_path", "path": "ca.pem"}
@@ -412,7 +407,7 @@ def test_delete_keychain_certificate_without_its_file_deletes_nothing(
     """Test that a missing `matching_certificate` file isn't read as "all so named"."""
     calls = []
     monkeypatch.setattr(
-        cask_steps, "run_sudo", lambda *cmd, check=True: calls.append(cmd) or _done()
+        runner, "run_sudo", lambda *cmd, check=True: calls.append(cmd) or _done()
     )
     step = {
         "type": "delete_keychain_certificate",

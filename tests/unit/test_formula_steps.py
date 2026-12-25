@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 
 from brewery.core.errors import CellarError
-from brewery.providers import cask_steps
-from brewery.providers.cask_steps import (
+from brewery.providers.steps import formula as formula_steps
+from brewery.providers.steps import (
     formula_context,
     formula_unsupported,
     run_steps,
@@ -313,9 +313,11 @@ def test_ruby_changes_its_dylib_id(prefix, monkeypatch) -> None:
     """Test `ruby`: the resolved dylib gets its new id, then is re-signed."""
     calls: list = []
     monkeypatch.setattr(
-        cask_steps, "_run_install_name_tool", lambda p, a: calls.append(("id", p, a))
+        formula_steps, "_run_install_name_tool", lambda p, a: calls.append(("id", p, a))
     )
-    monkeypatch.setattr(cask_steps, "_codesign", lambda ps: calls.append(("sign", ps)))
+    monkeypatch.setattr(
+        formula_steps, "_codesign", lambda ps: calls.append(("sign", ps))
+    )
     ctx = _ctx(prefix, "ruby", "3.4.7")
     lib = ctx.roots["lib"]
     lib.mkdir()
@@ -461,7 +463,7 @@ def test_init_data_dir_runs_its_initialiser_once(
     assert data.is_dir()
     assert log.read_text() == f"{tool} {want}\n"
 
-    marker = data / cask_steps._DATA_MARKERS[using]
+    marker = data / formula_steps._DATA_MARKERS[using]
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
     run_steps([step], ctx)
@@ -553,7 +555,7 @@ def test_gcc_specs_point_at_the_prefix(
             "-print-multiarch": "x86_64-linux-gnu\n",
         }[flag]
 
-    monkeypatch.setattr(cask_steps, "_run_tool", run_tool)
+    monkeypatch.setattr(formula_steps, "_run_tool", run_tool)
     steps = [{"type": "configure_gcc_runtime"}]
 
     assert formula_unsupported(steps, ctx) == ""

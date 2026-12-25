@@ -46,7 +46,7 @@ from brewery.core.errors import (
 from brewery.core.host import current_platform
 from brewery.core.logging import BreweryLogger, get_logger
 from brewery.core.sudo import run_sudo
-from brewery.providers import cask_steps
+from brewery.providers import steps as install_steps
 from brewery.providers.cask_directives import (
     remove,
     reopen,
@@ -397,7 +397,7 @@ def install_artifacts(
     sources = _sources(row.url_specs, staged)
     done: list[tuple[str, Path, Path]] = []
     notes: list[str] = []
-    ctx: cask_steps.Context | None = None
+    ctx: install_steps.Context | None = None
 
     with ExitStack() as stack:  # Holds the steps' `{{temp}}` once there is one
         try:
@@ -405,21 +405,23 @@ def install_artifacts(
             # apps before binaries into them, postflight steps last
             for stanza in row.artifacts or []:
                 for key, args in stanza.items():
-                    if key in cask_steps.INSTALLING:
+                    if key in install_steps.INSTALLING:
                         if ctx is None:
-                            ctx = cask_steps.context(
+                            ctx = install_steps.context(
                                 row.token,
                                 str(row.version),
                                 staged,
                                 temp
-                                or stack.enter_context(cask_steps.scratch(row.token)),
+                                or stack.enter_context(
+                                    install_steps.scratch(row.token)
+                                ),
                                 env.prefix,
                                 env.cellar,
                                 dirs,
                             )
 
                         for block in args:
-                            cask_steps.run_steps(block["steps"], ctx)
+                            install_steps.run_steps(block["steps"], ctx)
                         continue
 
                     if key == "installer":
@@ -592,12 +594,12 @@ def uninstall_cask(
     try:
         with ExitStack() as stack:
             ctx = None
-            if any(cask_steps.STAGES & stanza.keys() for stanza in artifacts):
-                ctx = cask_steps.context(
+            if any(install_steps.STAGES & stanza.keys() for stanza in artifacts):
+                ctx = install_steps.context(
                     token,
                     version,
                     token_dir / version,
-                    stack.enter_context(cask_steps.scratch(token)),
+                    stack.enter_context(install_steps.scratch(token)),
                     env.prefix,
                     env.cellar,
                     dirs,
@@ -605,7 +607,7 @@ def uninstall_cask(
 
             # In brew's order, around the directives and the artifacts' removal
             for key in _BEFORE_REMOVAL:
-                cask_steps.run_stage(artifacts, key, ctx, force=force)
+                install_steps.run_stage(artifacts, key, ctx, force=force)
 
             run_directives(
                 directives,
@@ -644,7 +646,7 @@ def uninstall_cask(
                 _clear_layout_cache()
 
             for key in _AFTER_REMOVAL:
-                cask_steps.run_stage(artifacts, key, ctx, force=force)
+                install_steps.run_stage(artifacts, key, ctx, force=force)
 
             run_directives(directives, deferred=True, force=force)
 
@@ -749,16 +751,16 @@ def upgrade_cask(
 
     with ExitStack() as stack:  # Keeps `{{temp}}` if the upgrade fails
         temp: Path | None = None
-        old_ctx: cask_steps.Context | None = None
-        if any(cask_steps.STAGES & s.keys() for s in (*old, *(row.artifacts or []))):
-            temp = stack.enter_context(cask_steps.scratch(row.token))
-            old_ctx = cask_steps.context(
+        old_ctx: install_steps.Context | None = None
+        if any(install_steps.STAGES & s.keys() for s in (*old, *(row.artifacts or []))):
+            temp = stack.enter_context(install_steps.scratch(row.token))
+            old_ctx = install_steps.context(
                 row.token, version, old_staged, temp, env.prefix, env.cellar, old_dirs
             )
 
         try:
             for key in _BEFORE_REMOVAL:
-                cask_steps.run_stage(old, key, old_ctx)
+                install_steps.run_stage(old, key, old_ctx)
 
             closed = run_directives(
                 directives,
@@ -770,7 +772,7 @@ def upgrade_cask(
             _set_aside(row.token, old, old_sources, env, old_dirs, keep, done)
 
             for key in _AFTER_REMOVAL:
-                cask_steps.run_stage(old, key, old_ctx)
+                install_steps.run_stage(old, key, old_ctx)
 
             run_directives(directives, deferred=True)
 
@@ -938,7 +940,7 @@ def _signed_by(app: Path, requirement: str) -> bool | None:
 
 
 def _rerun_steps(
-    old: Sequence[Mapping[str, Any]], key: str, ctx: cask_steps.Context | None
+    old: Sequence[Mapping[str, Any]], key: str, ctx: install_steps.Context | None
 ) -> None:
     """Rerun the old version's pre/postflight steps, after a failed upgrade.
 
@@ -950,7 +952,7 @@ def _rerun_steps(
         ctx: The old version's context, sharing the upgrade's `{{temp}}`.
     """
     try:
-        cask_steps.run_stage(old, key, ctx, install=True)
+        install_steps.run_stage(old, key, ctx, install=True)
 
     except CellarError as exc:
         log.warning(f"couldn't rerun the old {key}: {exc}")

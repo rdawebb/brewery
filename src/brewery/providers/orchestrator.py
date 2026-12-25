@@ -31,7 +31,7 @@ from brewery.core.host import current_platform
 from brewery.core.locks import formula_lock
 from brewery.core.logging import BreweryLogger, get_logger
 from brewery.core.version import PkgVersion
-from brewery.providers import cask_steps
+from brewery.providers import steps as install_steps
 from brewery.providers.bottle_config import install_etc_var
 from brewery.providers.cellar import install_to_cellar, rmtree
 from brewery.providers.downloader import BottleRef, ProgressCb
@@ -1098,16 +1098,16 @@ class Orchestrator:
         with tempfile.TemporaryDirectory(
             prefix=f"{name}-postinstall-", ignore_cleanup_errors=True
         ) as home:
-            ctx = cask_steps.formula_context(
+            ctx = install_steps.formula_context(
                 name, fr.version, keg, self.cfg.prefix, self.cfg.cellar, home=Path(home)
             )
-            if reason := cask_steps.formula_unsupported(steps, ctx):
+            if reason := install_steps.formula_unsupported(steps, ctx):
                 log.info(event="post_install_to_brew", formula=name, reason=reason)
                 await self.brew.post_install(name)
                 return
 
             try:
-                await asyncio.to_thread(cask_steps.run_steps, steps, ctx)
+                await asyncio.to_thread(install_steps.run_steps, steps, ctx)
 
             except CellarError as exc:
                 report.add_note(name, f"post_install: {exc}")

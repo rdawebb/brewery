@@ -18,7 +18,7 @@ from brewery import __version__
 from brewery.core.catalog import CaskRow
 from brewery.core.errors import SettingsError
 from brewery.core.host import Platform
-from brewery.providers import cask_steps
+from brewery.providers import steps as install_steps
 
 # Artifact stanzas brewery can stage itself (`target` annotates an `app`/`binary`)
 NATIVE_ARTIFACTS = frozenset(
@@ -52,7 +52,7 @@ NATIVE_ARTIFACTS = frozenset(
         "uninstall",
         "zap",
         "target",
-        *cask_steps.STAGES,
+        *install_steps.STAGES,
     }
 )
 
@@ -197,7 +197,7 @@ def classify(row: CaskRow, plat: Platform | None) -> str:
     if reason := _artifact_reason(row.artifacts or [], ("uninstall",)):
         return reason
 
-    return cask_steps.unsupported(row.artifacts or [])
+    return install_steps.unsupported(row.artifacts or [])
 
 
 def url_headers(specs: dict[str, Any] | None) -> tuple[tuple[str, str], ...]:
@@ -356,7 +356,9 @@ def classify_uninstall(
 
     directives = ("uninstall", "zap") if zap else ("uninstall",)
 
-    return _artifact_reason(artifacts, directives) or cask_steps.unsupported(artifacts)
+    return _artifact_reason(artifacts, directives) or install_steps.unsupported(
+        artifacts
+    )
 
 
 def needs_sudo(artifacts: Any, *, directives: tuple[str, ...] = ()) -> bool:
@@ -393,8 +395,8 @@ def needs_sudo(artifacts: Any, *, directives: tuple[str, ...] = ()) -> bool:
             )
             or any(
                 map(
-                    cask_steps.needs_sudo,
-                    cask_steps.steps(stanza, cask_steps.INSTALLING),
+                    install_steps.needs_sudo,
+                    install_steps.steps(stanza, install_steps.INSTALLING),
                 )
             )
         ):
@@ -402,8 +404,8 @@ def needs_sudo(artifacts: Any, *, directives: tuple[str, ...] = ()) -> bool:
 
         if directives and any(
             map(
-                cask_steps.needs_sudo,
-                cask_steps.steps(stanza, cask_steps.UNINSTALLING),
+                install_steps.needs_sudo,
+                install_steps.steps(stanza, install_steps.UNINSTALLING),
             )
         ):
             return True
