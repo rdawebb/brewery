@@ -6,12 +6,10 @@ import msgspec
 import pytest
 
 import brewery.providers.receipt as r
-from brewery.core.config import get_brewery_env
 from brewery.providers.receipt import RuntimeDependency, Source, build_receipt, dumps
 
-# Fixtures derive source.path from the live env so the byte-exact comparisons
-# hold on any host
-_API_PATH = str(get_brewery_env().api_path)
+# Every receipt's source.path; fixed, as reading the live env runs `brew --prefix`
+_API_PATH = "/opt/homebrew/Library/Homebrew/api/formula.jws.json"
 
 
 @pytest.fixture
@@ -164,7 +162,7 @@ CA_CERTIFICATES = """\
   "built_on": null
 }"""
 
-# Fill each fixture's source.path from the live env (see _API_PATH above)
+# Fill in each fixture's source.path
 SQLITE = SQLITE % _API_PATH
 OPENSSL = OPENSSL % _API_PATH
 CA_CERTIFICATES = CA_CERTIFICATES % _API_PATH
@@ -247,7 +245,6 @@ class TestReceiptBuilding:
     ) -> None:
         """Test that an all-bottle tab fills arch from host and nulls built_on."""
         # Simulate an all-bottle tab: arch=None, built_on=None
-        env = get_brewery_env()
         parsed = msgspec.json.decode(CA_CERTIFICATES)
         built = build_receipt(
             homebrew_version=parsed["homebrew_version"],
@@ -258,7 +255,7 @@ class TestReceiptBuilding:
             built_on=None,
             installed_on_request=False,
             time=parsed["time"],
-            source=Source(stable_version="2026-05-14", api_path=str(env.api_path)),
+            source=Source(stable_version="2026-05-14", api_path=_API_PATH),
             aliases=[],
         )
         assert built["arch"] == "x86_64"  # Filled from host
