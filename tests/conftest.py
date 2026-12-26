@@ -36,6 +36,9 @@ os.environ["BREWERY_CACHE_DIR"] = str(_TMP_ROOT / "cache")
 os.environ["BREWERY_LOG_DIR"] = str(_TMP_ROOT / "logs")
 os.environ["BREWERY_CONFIG_HOME"] = str(_TMP_ROOT / "config")
 
+# No test may reach the real sudo: run_sudo raises and validate returns early
+os.environ["HOMEBREW_NO_SUDO"] = "1"
+
 
 # Resets module-level state between tests to avoid state leakage (only already-imported modules)
 _RESETTABLE: list[tuple[str, str, object]] = [

@@ -191,6 +191,7 @@ async def test_validate_runs_sudo_askpass_and_warns_on_failure(
         argv.append(args)
         return Proc()
 
+    monkeypatch.delenv("HOMEBREW_NO_SUDO", raising=False)
     monkeypatch.setattr(sudo.asyncio, "create_subprocess_exec", fake_exec)
 
     with caplog.at_level(logging.WARNING, logger="brewery.core.sudo"):
