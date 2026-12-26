@@ -9,6 +9,7 @@ import pytest
 from _rows import cask_row
 
 from brewery import __version__
+from brewery.core import cask_locale
 from brewery.core.cask_locale import localise, parse_locale, pick_language
 from brewery.core.errors import SettingsError
 from brewery.core.host import Platform
@@ -471,6 +472,36 @@ class TestLanguages:
         )
 
         assert classify(localise(row, ["de"]), SEQUOIA) == "`language` variant"
+
+    # What `defaults read` prints for a list
+    DEFAULTS = '(\n    "en-GB",\n    de\n)\n'
+
+    @pytest.mark.parametrize(
+        ("outputs", "expected", "reads"),
+        [
+            ([DEFAULTS], ("en-GB", "de"), 1),  # The user's own
+            (["", DEFAULTS], ("en-GB", "de"), 2),  # Unset, so the system-wide list
+            (["", ""], (), 2),
+            ([FileNotFoundError()], (), 1),  # No `defaults`, off macOS
+        ],
+    )
+    def test_system_languages(self, outputs, expected, reads, monkeypatch) -> None:
+        """Test that the user's languages are parsed, or else the system-wide ones."""
+        domains: list[str] = []
+
+        def run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            out = outputs[len(domains)]
+            domains.append(cmd[2])
+            if isinstance(out, Exception):
+                raise out
+
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+
+        monkeypatch.setattr(cask_locale.subprocess, "run", run)
+
+        # Beneath the cache, so no result is kept for other tests
+        assert cask_locale.system_languages.__wrapped__() == expected
+        assert domains == ["-g", "/Library/Preferences/.GlobalPreferences"][:reads]
 
 
 PKGUTIL = {"uninstall": [{"pkgutil": "org.example.foo"}]}

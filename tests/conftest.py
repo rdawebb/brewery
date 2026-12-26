@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Generator
@@ -109,6 +110,43 @@ def sudo_validations(monkeypatch) -> list[None]:
         calls.append(None)
 
     monkeypatch.setattr(cask_service, "validate", validate)
+
+    return calls
+
+
+@pytest.fixture(autouse=True)
+def host_calls(monkeypatch) -> list[list[str]]:
+    """Keep tests from reading or changing the host's own settings.
+
+    The preferred language is always English, and Quick Look resets are recorded
+    instead of run.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        A list gaining the command of each call held back.
+    """
+    import brewery.services.cask as cask_service
+    from brewery.core import merge
+    from brewery.providers import caskroom
+
+    # Each holds its own reference
+    for mod in (merge, cask_service):
+        monkeypatch.setattr(mod, "system_languages", lambda: ("en",))
+
+    calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def run(*args, **kwargs) -> subprocess.CompletedProcess:
+        if args and args[0] == ["qlmanage", "-r"]:
+            calls.append(args[0])
+            return subprocess.CompletedProcess(args[0], 0, b"", b"")
+
+        return real_run(*args, **kwargs)
+
+    # The shared subprocess module, so every other command must pass through
+    monkeypatch.setattr(caskroom.subprocess, "run", run)
 
     return calls
 

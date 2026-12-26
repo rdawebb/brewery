@@ -981,7 +981,6 @@ class TestInstallCasks:
     ) -> None:
         """Test that `--language` picks the variant's download, version and target."""
         monkeypatch.setenv("HOMEBREW_CASK_OPTS", f"--appdir={appdir} --language=de")
-        monkeypatch.setattr(cask_service, "system_languages", lambda: ["en-GB"])
         casks({"foo": (None, [{"app": ["Foo.app"]}])})
         sha = repo.catalog.get_cask("foo").sha256
         repo.catalog.write_casks(

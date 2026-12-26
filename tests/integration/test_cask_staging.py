@@ -453,7 +453,9 @@ class TestInstallArtifacts:
         """
         return {k: tmp_path / k for k in ("appdir", "fontdir", "qlplugindir")}
 
-    def test_installs_every_simple_artifact(self, brew, staged, dirs) -> None:
+    def test_installs_every_simple_artifact(
+        self, brew, staged, dirs, host_calls
+    ) -> None:
         """Test moves, links, completion renames and the config brew reads back."""
         row = cask_row("foo", version="1.0", artifacts=FULL)
 
@@ -464,6 +466,7 @@ class TestInstallArtifacts:
         assert os.readlink(staged / "Foo.app") == str(app)
         assert (dirs["fontdir"] / "Foo.ttf").read_bytes() == b"font"
         assert (dirs["qlplugindir"] / "Foo.qlgenerator").is_dir()
+        assert host_calls == [["qlmanage", "-r"]]  # Quick Look reloads its plugins
         assert (brew.prefix / "share" / "foo").is_dir()
         assert (staged / "share").is_symlink()
 
