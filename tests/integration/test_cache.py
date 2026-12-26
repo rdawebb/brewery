@@ -232,6 +232,10 @@ class TestAttachSizes:
     """Tests for size attachment, du batching, and the size cache."""
 
     @pytest.fixture
+    def _no_du(self) -> None:
+        """Let `du` run: these tests are about what it measures."""
+
+    @pytest.fixture
     def kegs(self, tmp_path) -> tuple[Path, Path]:
         """Two real keg directories on disk to size.
 

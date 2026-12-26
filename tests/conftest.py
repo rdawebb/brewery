@@ -151,6 +151,23 @@ def host_calls(monkeypatch) -> list[list[str]]:
     return calls
 
 
+@pytest.fixture(autouse=True)
+def _no_du(monkeypatch) -> None:
+    """Leave installed packages unsized, rather than running `du` on each.
+
+    Tests about sizing override this with a fixture of the same name.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+    """
+    from brewery.core import keg_sizes
+
+    # Binds du_many on import, so import it before the stub goes in
+    from brewery.providers import retention  # noqa: F401
+
+    monkeypatch.setattr(keg_sizes, "du_many", lambda paths: {})
+
+
 @pytest.fixture
 def delays(monkeypatch) -> list[float]:
     """Record every retry backoff instead of sleeping through it.
