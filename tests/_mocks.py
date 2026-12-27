@@ -78,7 +78,6 @@ class MockHTTPClient:
         self._map = response if isinstance(response, dict) else None
         self._single = None if isinstance(response, dict) else response
         self._raise_on_get = raise_on_get
-        self.last_url: str | None = None
         self.last_headers: dict[str, str] | None = None
         self.requests: list[tuple[str, dict[str, str]]] = []
         self.closed = False
@@ -124,7 +123,6 @@ class MockHTTPClient:
         Raises:
             AssertionError: If a mapping was given and `url` is not in it.
         """
-        self.last_url = url
         self.last_headers = dict(headers or {})
         self.requests.append((url, dict(headers or {})))
 

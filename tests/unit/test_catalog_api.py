@@ -1,4 +1,4 @@
-"""Unit tests for catalog.api fetch_feed/fetch_single_formula and validators."""
+"""Unit tests for catalog.api fetch_feed and validators."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from brewery.core.catalog.api import (
     CatalogFetchError,
     feeds_for,
     fetch_feed,
-    fetch_single_formula,
     read_validators,
     store_validators,
 )
@@ -121,44 +120,6 @@ class TestFetchFeed:
         assert result.last_modified is None
 
 
-class TestFetchSingleFormula:
-    """Tests for fetch_single_formula."""
-
-    async def test_200_returns_body(self, http_client) -> None:
-        """Test that a 200 returns the response bytes."""
-        client = http_client(ok(b'{"name":"wget"}'))
-        body = await fetch_single_formula("wget", client=client)
-        assert body == b'{"name":"wget"}'
-
-    async def test_404_returns_none(self, http_client) -> None:
-        """Test that a 404 returns None rather than raising."""
-        client = http_client(httpx2.Response(404))
-        assert await fetch_single_formula("ghost", client=client) is None
-
-    async def test_unexpected_status_raises(self, http_client) -> None:
-        """Test that another error status raises CatalogFetchError."""
-        client = http_client(httpx2.Response(500))
-        with pytest.raises(CatalogFetchError):
-            await fetch_single_formula("wget", client=client)
-
-    async def test_network_error_wrapped(self, http_client) -> None:
-        """Test that a transport error is wrapped as CatalogFetchError."""
-        client = http_client(httpx2.ConnectError("down"))
-        with pytest.raises(CatalogFetchError):
-            await fetch_single_formula("wget", client=client)
-
-    async def test_name_is_url_quoted(self, http_client) -> None:
-        """Test that a name with special characters is percent-quoted in the URL.
-
-        '@' and '+' are kept safe; a space must be encoded.
-        """
-        client = http_client(ok(b"{}"))
-        await fetch_single_formula("foo bar@2", client=client)
-
-        assert client.last_url is not None
-        assert "foo%20bar@2" in client.last_url
-
-
 class TestUserAgent:
     """Tests that the outgoing User-Agent tracks the packaged version, not a literal."""
 
@@ -166,16 +127,6 @@ class TestUserAgent:
         """Test that fetch_feed identifies itself as brewery/<installed version>."""
         client = http_client(ok(b"[]"))
         await fetch_feed(FORMULA_FEED, client=client)
-
-        assert client.last_headers is not None
-        assert client.last_headers["User-Agent"] == f"brewery/{brewery.__version__}"
-
-    async def test_single_formula_fetch_sends_versioned_user_agent(
-        self, http_client
-    ) -> None:
-        """Test that fetch_single_formula sends the same header as the feed fetch."""
-        client = http_client(ok(b"{}"))
-        await fetch_single_formula("wget", client=client)
 
         assert client.last_headers is not None
         assert client.last_headers["User-Agent"] == f"brewery/{brewery.__version__}"

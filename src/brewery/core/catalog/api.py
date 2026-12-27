@@ -6,7 +6,6 @@ import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
-from urllib.parse import quote
 
 import httpx2
 
@@ -27,9 +26,6 @@ _USER_AGENT = f"brewery/{__version__}"
 _DEFAULT_TIMEOUT = 30.0
 _HTTP_OK = 200
 _HTTP_NOT_MODIFIED = 304
-_HTTP_NOT_FOUND = 404
-
-_SINGLE_FORMULA_URL = "https://formulae.brew.sh/api/formula/{name}.json"
 
 
 class _HttpClient(Protocol):
@@ -211,55 +207,6 @@ async def fetch_feed(
         etag=response.headers.get("ETag"),
         last_modified=response.headers.get("Last-Modified"),
     )
-
-
-async def fetch_single_formula(
-    name: str,
-    *,
-    client: _HttpClient | None = None,
-    timeout: float = _DEFAULT_TIMEOUT,
-) -> bytes | None:
-    """Fetch one formula's JSON from the per-name endpoint (fallback for info lookups)
-
-    Args:
-        name: Formula name
-        client: Existing `httpx2.AsyncClient` to reuse, or `None` to create a new one.
-        timeout: Socket timeout in seconds.
-
-    Returns:
-        The decompressed JSON bytes, or None if the formula does not exist (404).
-
-    Raises:
-        CatalogFetchError: On a network error or an unexpected HTTP status.
-    """
-    url: str = _SINGLE_FORMULA_URL.format(name=quote(string=name, safe="@+"))
-    headers: dict[str, str] = {"User-Agent": _USER_AGENT}
-
-    try:
-        response: httpx2.Response = await _get(
-            url=url, headers=headers, client=client, timeout=timeout
-        )
-
-    except httpx2.HTTPError as e:
-        raise CatalogFetchError(
-            message=f"Single-formula fetch for '{name}' could not be reached",
-            context={
-                "name": name,
-                "url": url,
-                "error": str(e),
-            },
-        ) from e
-
-    if response.status_code == _HTTP_NOT_FOUND:
-        return None
-
-    if response.status_code != _HTTP_OK:
-        raise CatalogFetchError(
-            message=f"Single-formula fetch for '{name}' returned HTTP {response.status_code}",
-            context={"name": name, "url": url, "status": response.status_code},
-        )
-
-    return response.content
 
 
 def recheck_repo(catalog: Catalog) -> bool:
