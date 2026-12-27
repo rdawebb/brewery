@@ -57,6 +57,7 @@ class TestRetryAsync:
             await retry_async(op, retry_on=_always, attempts=3)
 
         assert calls["n"] == 3
+        assert delays == [1.0, 2.0]  # None after the last attempt
 
     async def test_rejected_exception_propagates_immediately(self, delays) -> None:
         """Test that an exception the predicate rejects is not retried."""

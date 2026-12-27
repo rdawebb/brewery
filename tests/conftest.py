@@ -176,10 +176,10 @@ def _no_du(monkeypatch) -> None:
 def delays(monkeypatch) -> list[float]:
     """Record every retry backoff instead of sleeping through it.
 
-    `core.retry`, `core.decorators` and the downloader all reach their backoff
-    through the one `asyncio` module object, so patching it here covers every
-    retry path at once, and the recorded delays let a test assert the policy
-    rather than only that it ran quickly.
+    `core.retry` and the downloader both reach their backoff through the one
+    `asyncio` module object, so patching it here covers every retry path at once,
+    and the recorded delays let a test assert the policy rather than only that it
+    ran quickly.
 
     Args:
         monkeypatch: The pytest monkeypatch fixture.

@@ -1,4 +1,4 @@
-"""Decorators for common functionality (logging, timing, error handling)."""
+"""Decorators for common functionality (logging, timing)."""
 
 from __future__ import annotations
 
@@ -6,16 +6,13 @@ import functools
 import inspect
 import time
 from collections.abc import Awaitable, Callable, Sized
-from typing import Any, TypeVar, cast
+from typing import Any, TypeVar
 
-from brewery.core.errors import TransientError
 from brewery.core.logging import BreweryLogger, get_logger
-from brewery.core.retry import retry_async
 
 log: BreweryLogger = get_logger(name=__name__)
 
 T = TypeVar("T")
-F = TypeVar("F", bound=Callable[..., Any])
 
 
 def _log_context(
@@ -167,60 +164,5 @@ def log_operation(
             return result
 
         return async_wrapper if is_async else sync_wrapper
-
-    return decorator
-
-
-def retry_on_transient(
-    max_retries: int = 3, base_delay: float = 1.0, backoff: float = 2.0
-) -> Callable[[F], F]:
-    """Retry async functions on transient errors with exponential backoff.
-
-    Args:
-        max_retries: Maximum number of retries before giving up.
-        base_delay: Initial delay between retries in seconds.
-        backoff: Multiplier for delay to implement exponential backoff.
-
-    Returns:
-        A decorator that applies the retry logic to the decorated function.
-
-    Example:
-        @retry_on_transient(max_retries=5, base_delay=2.0)
-        async def fetch_data():
-            ...
-
-    Note:
-        - Only retries on TransientError exceptions.
-        - Logs each retry attempt with context information.
-        - Works only with async functions.
-        - Delays: 1s, 2s, 4s with default settings.
-    """
-
-    def decorator(func: F) -> F:
-        """Decorator to apply retry logic to the function."""
-        if not inspect.iscoroutinefunction(func):
-            raise TypeError("retry_on_transient only supports async functions")
-
-        @functools.wraps(wrapped=func)
-        async def wrapper(*args: Any, **kwargs: Any) -> Any:
-            """Retry the wrapped async function on transient errors.
-
-            Args:
-                *args: Positional arguments to pass to the wrapped function.
-                **kwargs: Keyword arguments to pass to the wrapped function.
-
-            Returns:
-                The result of the wrapped function after retries.
-            """
-            return await retry_async(
-                functools.partial(func, *args, **kwargs),
-                retry_on=lambda exc: isinstance(exc, TransientError),
-                attempts=max_retries,
-                base=base_delay,
-                factor=backoff,
-                label=getattr(func, "__name__", repr(func)),
-            )
-
-        return cast(typ=F, val=wrapper)
 
     return decorator

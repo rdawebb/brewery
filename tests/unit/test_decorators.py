@@ -1,133 +1,13 @@
-"""Unit tests for Brewery logging and retrydecorators."""
+"""Unit tests for Brewery logging decorator."""
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import pytest
 
 from brewery.core import decorators
-from brewery.core.decorators import log_operation, retry_on_transient
-from brewery.core.errors import TransientError, UserError
-
-
-class TestRetryOnTransient:
-    """Test the retry_on_transient decorator."""
-
-    async def test_returns_result_on_first_success(self) -> None:
-        """Test that retry_on_transient returns the result on the first success."""
-        calls = []
-
-        @retry_on_transient(max_retries=3, base_delay=0)
-        async def op() -> str:
-            """Simulate an operation that may fail.
-
-            Returns:
-                The result of the operation.
-            """
-            calls.append(1)
-
-            return "ok"
-
-        assert await op() == "ok"
-        assert len(calls) == 1
-
-    async def test_retries_then_succeeds(self, delays) -> None:
-        """Test that retry_on_transient retries and succeeds after transient errors."""
-        attempts = {"n": 0}
-
-        @retry_on_transient(max_retries=3, base_delay=0)
-        async def op() -> str:
-            """Simulate an operation that may fail.
-
-            Returns:
-                str: The result of the operation.
-
-            Raises:
-                TransientError: If the operation fails transiently.
-            """
-            attempts["n"] += 1
-            if attempts["n"] < 3:
-                raise TransientError("temporary")
-
-            return "recovered"
-
-        assert await op() == "recovered"
-        assert attempts["n"] == 3
-
-    async def test_exhausts_and_reraises(self, delays) -> None:
-        """Test that retry_on_transient exhausts retries and reraises on non-transient errors."""
-        attempts = {"n": 0}
-
-        @retry_on_transient(max_retries=3, base_delay=0)
-        async def op() -> None:
-            """Simulate an operation that may fail.
-
-            Raises:
-                TransientError: Always raises a TransientError.
-            """
-            attempts["n"] += 1
-            raise TransientError("always fails")
-
-        with pytest.raises(TransientError):
-            await op()
-        assert attempts["n"] == 3  # Should be exactly max_retries attempts
-
-    async def test_does_not_retry_non_transient(self, delays) -> None:
-        """Test that retry_on_transient does not retry on non-transient errors."""
-        attempts = {"n": 0}
-
-        @retry_on_transient(max_retries=3, base_delay=0)
-        async def op() -> None:
-            """Simulate an operation that may fail.
-
-            Raises:
-                UserError: Always raises a UserError.
-            """
-            attempts["n"] += 1
-            raise UserError("bad input")
-
-        with pytest.raises(UserError):
-            await op()
-        assert attempts["n"] == 1  # Not retried
-
-    async def test_backoff_delays_follow_schedule(self, monkeypatch) -> None:
-        """Test that retry_on_transient backoff delays follow the specified schedule."""
-        delays: list[float] = []
-
-        async def _record(d) -> None:
-            """Record the delay.
-
-            Args:
-                d: The delay to record.
-            """
-            delays.append(d)
-
-        monkeypatch.setattr(asyncio, "sleep", _record)
-
-        @retry_on_transient(max_retries=3, base_delay=1.0, backoff=2.0)
-        async def op():
-            raise TransientError("x")
-
-        with pytest.raises(TransientError):
-            await op()
-
-        # Delays applied after attempts 1 and 2 (none after the final attempt)
-        assert delays == [1.0, 2.0]
-
-    def test_rejects_sync_function(self) -> None:
-        """Test that retry_on_transient rejects sync functions."""
-        with pytest.raises(TypeError):
-
-            @retry_on_transient()
-            def sync_op() -> int:
-                """Simulate a synchronous operation that may fail.
-
-                Returns:
-                    Always returns 1.
-                """
-                return 1
+from brewery.core.decorators import log_operation
 
 
 class TestLogOperation:
