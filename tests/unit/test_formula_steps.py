@@ -612,28 +612,31 @@ def test_glibc_builds_the_users_locales(prefix, monkeypatch, name, c_locale) -> 
     }.items():
         monkeypatch.setenv(key, value)
 
-    log = prefix.parent / "log"
     ctx = _ctx(prefix, name, "2.39")
-    _script(
-        ctx.roots["bin"] / "localedef",
-        f'echo "localedef $*" >> {log}\n[ "$2" != bad_XX ]',
-    )
+    calls = []
+
+    def run_tool(exe, args, _ctx) -> str:
+        assert exe == ctx.roots["bin"] / "localedef"
+        calls.append(" ".join(args))
+        if "bad_XX" in args:
+            raise CellarError("localedef failed")
+
+        return ""
+
+    monkeypatch.setattr(formula_steps, "_run_tool", run_tool)
     steps = [{"type": "configure_glibc_runtime"}]
 
     assert formula_unsupported(steps, ctx) == ""
     run_steps(steps, ctx)
     run_steps(steps, ctx)  # The timezone links are there already
 
-    assert log.read_text().splitlines() == 2 * [
-        f"localedef {args}"
-        for args in [
-            *c_locale,
-            "-i bad_XX -f UTF-8 bad_XX.UTF-8",  # Fails, and the rest are still built
-            "-i de_DE@euro -f UTF-8 de_DE.UTF-8@euro",
-            "-i de_DE -f UTF-8 de_DE.utf8",
-            "-i en_GB en_GB",
-            "-i en_US -f UTF-8 en_US.UTF-8",
-        ]
+    assert calls == 2 * [
+        *c_locale,
+        "-i bad_XX -f UTF-8 bad_XX.UTF-8",  # Fails, and the rest are still built
+        "-i de_DE@euro -f UTF-8 de_DE.UTF-8@euro",
+        "-i de_DE -f UTF-8 de_DE.utf8",
+        "-i en_GB en_GB",
+        "-i en_US -f UTF-8 en_US.UTF-8",
     ]
     assert (ctx.roots["lib"] / "locale").is_dir()
     for link, source in (
@@ -682,13 +685,22 @@ def test_clang_points_at_the_clt_sdk(prefix) -> None:
     assert {p.read_text() for p in config.iterdir()} == {want}
 
 
-def test_php_sets_up_pear_and_pecl(prefix) -> None:
+def test_php_sets_up_pear_and_pecl(prefix, monkeypatch) -> None:
     """Test that `configure_php` links PECL, copies and configures PEAR, and OPcache."""
-    log = prefix.parent / "log"
     ctx = _ctx(prefix, "php@8.4", "8.4.29")
     keg = ctx.roots["prefix"]
-    _script(keg / "bin" / "php-config", "echo /x/lib/php/20240924")
-    _tool(keg / "bin" / "pear", log)
+    calls = []
+
+    def run_tool(exe, args, _ctx) -> str:
+        if exe == keg / "bin" / "php-config":
+            assert args == ["--extension-dir"]
+            return "/x/lib/php/20240924\n"
+
+        assert exe == keg / "bin" / "pear"
+        calls.append(" ".join(map(str, args)))
+        return ""
+
+    monkeypatch.setattr(formula_steps, "_run_tool", run_tool)
     pear = keg / "share" / "php@8.4" / "pear"
     (pear / ".channels").mkdir(parents=True)
     (pear / ".channels" / "pecl.php.net.reg").write_text("c")
@@ -711,10 +723,9 @@ def test_php_sets_up_pear_and_pecl(prefix) -> None:
     assert stat.S_IMODE((pear / ".lock").stat().st_mode) == 0o644
     assert (shared / "doc").is_dir()
     assert not (prefix / "share/man").exists()  # `man_dir` isn't made
-    calls = log.read_text().splitlines()
-    assert calls[0] == f"pear config-set php_ini {prefix}/etc/php/8.4/php.ini system"
-    assert f"pear config-set php_bin {opt}/bin/php system" in calls
-    assert calls[-1] == "pear update-channels"
+    assert calls[0] == f"config-set php_ini {prefix}/etc/php/8.4/php.ini system"
+    assert f"config-set php_bin {opt}/bin/php system" in calls
+    assert calls[-1] == "update-channels"
     ini = prefix / "etc/php/8.4/conf.d/ext-opcache.ini"
     line = f'zend_extension="{opt}/lib/php/20240924/opcache.so"'
     assert ini.read_text() == f"[opcache]\n{line}\n"
