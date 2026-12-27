@@ -116,10 +116,10 @@ def sudo_validations(monkeypatch) -> list[None]:
 
 @pytest.fixture(autouse=True)
 def host_calls(monkeypatch) -> list[list[str]]:
-    """Keep tests from reading or changing the host's own settings.
+    """Keep tests off the host's own settings and the live bottle index.
 
-    The preferred language is always English, and Quick Look resets are recorded
-    instead of run.
+    The preferred language is always English, Quick Look resets are recorded
+    instead of run, and rechecking the bottle repo finds nothing new.
 
     Args:
         monkeypatch: The pytest monkeypatch fixture.
@@ -128,12 +128,16 @@ def host_calls(monkeypatch) -> list[list[str]]:
         A list gaining the command of each call held back.
     """
     import brewery.services.cask as cask_service
+    import brewery.services.install as install_service
     from brewery.core import merge
     from brewery.providers import caskroom
 
     # Each holds its own reference
     for mod in (merge, cask_service):
         monkeypatch.setattr(mod, "system_languages", lambda: ("en",))
+
+    # Only Intel macOS has a repo to fetch from
+    monkeypatch.setattr(install_service, "recheck_repo", lambda catalog: False)
 
     calls: list[list[str]] = []
     real_run = subprocess.run
