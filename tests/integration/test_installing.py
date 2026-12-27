@@ -5,15 +5,17 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import hashlib
+import io
 import json
 import os
 import sys
 import threading
+import zipfile
 
 import msgspec
 import pytest
 from _mocks import _NullSink, _RecordingProgress
-from _repo_helpers import _add_alias, _provider_calls, zip_app
+from _repo_helpers import _add_alias, _provider_calls, tgz_app
 from _rows import cask_dict, formula_dict
 
 import brewery.services.cask as cask_service
@@ -420,19 +422,18 @@ class TestInstallCasks:
         return tmp_path / "apps"
 
     @pytest.fixture
-    def casks(self, repo, mock_env, tmp_path, appdir):
-        """Catalog casks over one cached zip: `name` -> its depends_on and artifacts.
+    def casks(self, repo, mock_env, appdir):
+        """Catalog casks over one cached tarball: `name` -> its depends_on and artifacts.
 
         Args:
             repo: The repository fixture.
             mock_env: The mock environment fixture.
-            tmp_path: The pytest tmp_path fixture.
             appdir: The temporary appdir fixture.
 
         Returns:
             A callable writing `{token: (depends_on, artifacts)}` to the catalog.
         """
-        sha = zip_app(tmp_path, mock_env.bottle_cache)
+        sha = tgz_app(mock_env.bottle_cache)
 
         def write(spec: dict) -> None:
             repo.catalog.write_casks(
@@ -440,7 +441,7 @@ class TestInstallCasks:
                     cask_dict(
                         token,
                         version="1.0",
-                        url=f"https://example.org/{token}.zip",
+                        url=f"https://example.org/{token}.tar.gz",
                         sha256=sha,
                         depends_on=json.dumps(deps) if deps else None,
                         artifacts=json.dumps(artifacts),
@@ -655,7 +656,7 @@ class TestInstallCasks:
     async def test_naked_cask_is_copied_as_is(
         self, repo, mock_brew, mock_env, casks, url, name
     ) -> None:
-        """Test that a naked download, a zip here, is staged unopened under brew's name."""
+        """Test that a naked download, a tarball here, is staged unopened under brew's name."""
         casks({"foo": (None, [])})
         row = cask_dict(
             "foo",
@@ -671,19 +672,24 @@ class TestInstallCasks:
 
         assert _provider_calls(mock_brew, "install") == []
         staged = mock_env.caskroom / "foo" / "1.0" / name
-        assert staged.read_bytes()[:4] == b"PK\x03\x04"
+        assert staged.read_bytes()[:2] == b"\x1f\x8b"
         assert (mock_env.prefix / "bin" / "foo").resolve() == staged.resolve()
 
     async def test_zip_container_is_unpacked(
-        self, repo, mock_brew, mock_env, casks, appdir
+        self, repo, mock_brew, mock_env, appdir
     ) -> None:
         """Test that a `type: zip` download whose URL has no extension is unpacked."""
-        casks({"foo": (None, [])})
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("Foo.app/Contents/MacOS/foo", "")
+        sha = hashlib.sha256(buf.getvalue()).hexdigest()
+        mock_env.bottle_cache.mkdir(parents=True, exist_ok=True)
+        (mock_env.bottle_cache / sha).write_bytes(buf.getvalue())
         row = cask_dict(
             "foo",
             version="1.0",
             url="https://example.org/download-version?v=1.0",
-            sha256=repo.catalog.get_cask("foo").sha256,
+            sha256=sha,
             container=json.dumps({"type": "zip"}),
             artifacts=json.dumps([{"app": ["Foo.app"]}]),
         )
@@ -918,7 +924,7 @@ class TestInstallCasks:
             [
                 cask_dict(
                     "foo",
-                    url="https://example.org/foo.zip",
+                    url="https://example.org/foo.tar.gz",
                     artifacts=msgspec.json.encode([{"pkg": ["Foo.pkg"]}]),
                     disabled=1,
                     status_reason="requires a login to download",
@@ -988,7 +994,7 @@ class TestInstallCasks:
                 cask_dict(
                     "foo",
                     version="1.0",
-                    url="https://example.org/foo-en.zip",
+                    url="https://example.org/foo-en.tar.gz",
                     sha256="0" * 64,  # Not cached: fetching it would hand foo to brew
                     artifacts=json.dumps([{"app": ["Foo.app"]}]),
                     language_variations=json.dumps(
@@ -998,7 +1004,7 @@ class TestInstallCasks:
                                 "languages": ["de"],
                                 "default": False,
                                 "value": "de",
-                                "url": "https://example.org/foo-de.zip",
+                                "url": "https://example.org/foo-de.tar.gz",
                                 "sha256": sha,
                                 "version": "1.0-de",
                                 "artifacts": [

@@ -7,7 +7,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
-from _repo_helpers import _add_alias, _install_formula, _provider_calls, zip_app
+from _repo_helpers import _add_alias, _install_formula, _provider_calls, tgz_app
 from _rows import cask_dict
 
 import brewery.providers.cask_directives as directives
@@ -227,7 +227,7 @@ class TestUninstallCasks:
         """
         monkeypatch.setenv("HOMEBREW_CASK_OPTS", f"--appdir={tmp_path / 'apps'}")
         monkeypatch.setattr(directives, "_running_apps", list)  # Nothing to quit
-        sha = zip_app(tmp_path, mock_env.bottle_cache)
+        sha = tgz_app(mock_env.bottle_cache)
 
         async def run(*stanzas: dict) -> None:
             artifacts = [
@@ -240,7 +240,7 @@ class TestUninstallCasks:
                     cask_dict(
                         "foo",
                         version="1.0",
-                        url="https://example.org/foo.zip",
+                        url="https://example.org/foo.tar.gz",
                         sha256=sha,
                         artifacts=json.dumps(artifacts),
                     )

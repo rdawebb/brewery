@@ -10,7 +10,7 @@ import sys
 import msgspec
 import pytest
 from _mocks import _NullSink, _RecordingProgress
-from _repo_helpers import _provider_calls, zip_app
+from _repo_helpers import _provider_calls, tgz_app
 from _rows import cask_dict
 
 import brewery.providers.cask_directives as directives
@@ -410,7 +410,7 @@ class TestUpgradeCasks:
                     cask_dict(
                         "foo",
                         version=version,
-                        url="https://example.org/foo.zip",
+                        url="https://example.org/foo.tar.gz",
                         sha256=sha,
                         artifacts=msgspec.json.encode(artifacts),
                     )
@@ -440,13 +440,13 @@ class TestUpgradeCasks:
         monkeypatch.setitem(directives._RUNNERS, "signal", signalled.append)
         foo(
             "1.0",
-            zip_app(tmp_path, mock_env.bottle_cache, "v1"),
+            tgz_app(mock_env.bottle_cache, "v1"),
             {"uninstall": [{"signal": ["TERM", "org.example.foo"]}]},
         )
         await install_packages(repo, ["foo"], kind=PackageKind.CASK)
         app = tmp_path / "apps" / "Foo.app"
         inode = app.stat().st_ino
-        foo("2.0", zip_app(tmp_path, mock_env.bottle_cache, "v2"))
+        foo("2.0", tgz_app(mock_env.bottle_cache, "v2"))
 
         upgraded, _current, _advisories, failures = await upgrade_packages(
             repo, ["foo"]
@@ -463,17 +463,17 @@ class TestUpgradeCasks:
         assert signalled == []  # Only `on_upgrade` signals on upgrade
 
     async def test_unmet_requirement_fails_without_brew(
-        self, repo, mock_brew, mock_env, foo, tmp_path
+        self, repo, mock_brew, mock_env, foo
     ) -> None:
         """Test that a new version the host can't run fails at once, leaving the old."""
-        foo("1.0", zip_app(tmp_path, mock_env.bottle_cache, "v1"))
+        foo("1.0", tgz_app(mock_env.bottle_cache, "v1"))
         await install_packages(repo, ["foo"], kind=PackageKind.CASK)
         repo.catalog.write_casks(
             [
                 cask_dict(
                     "foo",
                     version="2.0",
-                    url="https://example.org/foo.zip",
+                    url="https://example.org/foo.tar.gz",
                     depends_on=msgspec.json.encode({"macos": {">=": ["99"]}}),
                     artifacts=msgspec.json.encode([{"app": ["Foo.app"]}]),
                 )
@@ -491,13 +491,13 @@ class TestUpgradeCasks:
         self, repo, mock_env, foo, tmp_path, monkeypatch, same_signer
     ) -> None:
         """Test that an approved app's upgrade is approved too, unless its signer changed."""
-        foo("1.0", zip_app(tmp_path, mock_env.bottle_cache, "v1"))
+        foo("1.0", tgz_app(mock_env.bottle_cache, "v1"))
         await install_packages(repo, ["foo"], kind=PackageKind.CASK)
         app = tmp_path / "apps" / "Foo.app"
         caskroom._set_xattr(app, caskroom.QUARANTINE, "01c1;1;Homebrew Cask;")
         monkeypatch.setattr(caskroom, "_signer", lambda app: "identifier foo")
         monkeypatch.setattr(caskroom, "_signed_by", lambda app, req: same_signer)
-        foo("2.0", zip_app(tmp_path, mock_env.bottle_cache, "v2"))
+        foo("2.0", tgz_app(mock_env.bottle_cache, "v2"))
 
         await upgrade_packages(repo, ["foo"])
 
@@ -509,7 +509,7 @@ class TestUpgradeCasks:
         self, repo, mock_brew, mock_env, foo, tmp_path, monkeypatch
     ) -> None:
         """Test that a failed install puts the old version back, reopens it, and hands it to brew."""
-        foo("1.0", zip_app(tmp_path, mock_env.bottle_cache, "v1"))
+        foo("1.0", tgz_app(mock_env.bottle_cache, "v1"))
         await install_packages(repo, ["foo"], kind=PackageKind.CASK)
         reopened = []
         monkeypatch.setattr(
@@ -522,7 +522,7 @@ class TestUpgradeCasks:
         taken.write_text("")
         foo(
             "2.0",
-            zip_app(tmp_path, mock_env.bottle_cache, "v2"),
+            tgz_app(mock_env.bottle_cache, "v2"),
             {"binary": ["$APPDIR/Foo.app/Contents/MacOS/foo", {"target": "bar"}]},
         )
 
@@ -539,12 +539,12 @@ class TestUpgradeCasks:
         assert reopened == [(["org.example.foo"], [app])]
 
     async def test_failed_native_upgrade_finishes_after_brew(
-        self, repo, mock_brew, mock_env, foo, tmp_path, monkeypatch
+        self, repo, mock_brew, mock_env, foo, monkeypatch
     ) -> None:
         """Test that a cask whose native upgrade fails is finished by its brew call."""
-        foo("1.0", zip_app(tmp_path, mock_env.bottle_cache, "v1"))
+        foo("1.0", tgz_app(mock_env.bottle_cache, "v1"))
         await install_packages(repo, ["foo"], kind=PackageKind.CASK)
-        foo("2.0", zip_app(tmp_path, mock_env.bottle_cache, "v2"))
+        foo("2.0", tgz_app(mock_env.bottle_cache, "v2"))
 
         def fail(*args, **kwargs) -> None:
             raise OSError("disk full")
@@ -562,24 +562,24 @@ class TestUpgradeCasks:
         ("stanzas", "calls"), [([{"pkg": ["Foo.pkg"]}], 1), ([], 0)]
     )
     async def test_sudo_is_asked_for_once_up_front(
-        self, repo, mock_env, foo, tmp_path, sudo_validations, stanzas, calls
+        self, repo, mock_env, foo, sudo_validations, stanzas, calls
     ) -> None:
         """Test that an upgrade to a pkg asks for sudo once, and an app's not at all."""
-        foo("1.0", zip_app(tmp_path, mock_env.bottle_cache, "v1"))
+        foo("1.0", tgz_app(mock_env.bottle_cache, "v1"))
         await install_packages(repo, ["foo"], kind=PackageKind.CASK)
-        foo("2.0", zip_app(tmp_path, mock_env.bottle_cache, "v2"), *stanzas)
+        foo("2.0", tgz_app(mock_env.bottle_cache, "v2"), *stanzas)
 
         await upgrade_packages(repo, ["foo"])
 
         assert len(sudo_validations) == calls
 
     async def test_locked_cask_is_reported_not_current(
-        self, repo, mock_brew, mock_env, foo, tmp_path
+        self, repo, mock_brew, mock_env, foo
     ) -> None:
         """Test that a locked cask is left on its version, reported as locked."""
-        foo("1.0", zip_app(tmp_path, mock_env.bottle_cache, "v1"))
+        foo("1.0", tgz_app(mock_env.bottle_cache, "v1"))
         await install_packages(repo, ["foo"], kind=PackageKind.CASK)
-        foo("2.0", zip_app(tmp_path, mock_env.bottle_cache, "v2"))
+        foo("2.0", tgz_app(mock_env.bottle_cache, "v2"))
 
         with cask_lock("foo", prefix=mock_env.prefix):
             upgraded, current, _, failures = await upgrade_packages(repo, ["foo"])
@@ -593,11 +593,11 @@ class TestUpgradeCasks:
         self, repo, mock_env, foo, tmp_path, monkeypatch
     ) -> None:
         """Test that a cached `no_check` download, keyed by URL, isn't reused."""
-        v1 = mock_env.bottle_cache / zip_app(tmp_path, mock_env.bottle_cache, "v1")
+        v1 = mock_env.bottle_cache / tgz_app(mock_env.bottle_cache, "v1")
         foo("1.0", v1.name)
         await install_packages(repo, ["foo"], kind=PackageKind.CASK)
-        v2 = mock_env.bottle_cache / zip_app(tmp_path, mock_env.bottle_cache, "v2")
-        by_url = hashlib.sha256(b"https://example.org/foo.zip").hexdigest()
+        v2 = mock_env.bottle_cache / tgz_app(mock_env.bottle_cache, "v2")
+        by_url = hashlib.sha256(b"https://example.org/foo.tar.gz").hexdigest()
         shutil.copy(v1, mock_env.bottle_cache / by_url)  # The stale download
 
         async def download(self, ref, dest, on_progress):
