@@ -120,6 +120,21 @@ def zipped(tmp_path):
     return archive
 
 
+@pytest.fixture
+def files(tmp_path) -> dict[str, Path]:
+    """`Foo.app` as a git checkout's files, which `stage` copies without unpacking.
+
+    Args:
+        tmp_path: The pytest tmp_path fixture.
+
+    Returns:
+        The mapping of staged path to source.
+    """
+    _app(tmp_path)
+
+    return {"Foo.app": tmp_path / "Foo.app"}
+
+
 class TestStage:
     """Tests for stage."""
 
@@ -134,9 +149,9 @@ class TestStage:
         assert _quarantine(staged / "Foo.app").startswith("0181;")
         assert _quarantine(staged / "Foo.app" / "Contents" / "MacOS" / "foo")
 
-    def test_metadata_matches_brews_layout(self, brew, zipped) -> None:
+    def test_metadata_matches_brews_layout(self, brew, files) -> None:
         """Test the caskfile and receipt brew reads, and that brewery lists it."""
-        stage(_row(), zipped, brew.caskroom)
+        stage(_row(), files, brew.caskroom)
         metadata = brew.caskroom / "foo" / ".metadata"
 
         (caskfile,) = metadata.glob("1.0/*/Casks/foo.json")
@@ -152,7 +167,7 @@ class TestStage:
         casks = [r for r in scan_installed(brew.env) if r.kind is PackageKind.CASK]
         assert [(r.name, r.version) for r in casks] == [("foo", "1.0")]
 
-    def test_caskfile_keeps_only_path_for_upgrades(self, brew, zipped) -> None:
+    def test_caskfile_keeps_only_path_for_upgrades(self, brew, files) -> None:
         """Test that the installed `only_path` is read back, not the catalog's."""
         token_dir = brew.caskroom / "foo"
         assert _installed_specs(token_dir, "1.0") is None
@@ -164,7 +179,7 @@ class TestStage:
             url_specs={"branch": "main", "only_path": "ofl/foo"},
             artifacts=ARTIFACTS,
         )
-        stage(row, zipped, brew.caskroom)
+        stage(row, files, brew.caskroom)
 
         assert _installed_specs(token_dir, "1.0") == {"only_path": "ofl/foo"}
 
@@ -268,12 +283,12 @@ class TestStage:
 
         assert list((brew.caskroom / "foo").iterdir()) == []
 
-    def test_already_staged_version_is_kept(self, brew, zipped) -> None:
+    def test_already_staged_version_is_kept(self, brew, files) -> None:
         """Test that restaging a version raises rather than clobbering it."""
-        staged = stage(_row(), zipped, brew.caskroom)
+        staged = stage(_row(), files, brew.caskroom)
 
         with pytest.raises(ExtractionError, match="already staged"):
-            stage(_row(), zipped, brew.caskroom)
+            stage(_row(), files, brew.caskroom)
 
         assert (staged / "Foo.app").is_dir()
         assert sorted(p.name for p in (brew.caskroom / "foo").iterdir()) == [
@@ -418,10 +433,9 @@ class TestInstallArtifacts:
         for name in ("foo.bash", "foo.zsh", "foo", "foo.ps1"):
             (src / "completions" / name).write_text("")
 
-        archive = tmp_path / "download"
-        subprocess.run(["ditto", "-c", "-k", str(src), str(archive)], check=True)
         row = cask_row("foo", version="1.0", url="https://e.org/f.zip", artifacts=FULL)
-        return stage(row, archive, brew.caskroom)
+
+        return stage(row, {p.name: p for p in src.iterdir()}, brew.caskroom)
 
     @pytest.fixture
     def dirs(self, tmp_path):
