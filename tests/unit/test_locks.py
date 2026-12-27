@@ -146,7 +146,7 @@ class TestAcquisition:
         path = lock_path(tmp_path, "jq")
         fd = hold_lock(path)
 
-        threading.Timer(0.2, lambda: os.close(fd)).start()
+        threading.Timer(0.1, lambda: os.close(fd)).start()
 
         with file_lock(path, subject="jq", timeout=5.0):
             assert not _probe(path)
@@ -339,7 +339,7 @@ class TestStructureLock:
         path = lock_path(tmp_path, "brewery", kind="structure")
         fd = hold_lock(path)
 
-        threading.Timer(0.2, lambda: os.close(fd)).start()
+        threading.Timer(0.1, lambda: os.close(fd)).start()
 
         with structure_lock(tmp_path):
             assert not _probe(path)
@@ -362,11 +362,12 @@ class TestContentionLatch:
         with held_structure(tmp_path):
             with (
                 pytest.raises(OperationInProgressError),
-                structure_lock(tmp_path, timeout=0.5),
+                structure_lock(tmp_path, timeout=0.2),
             ):
                 pass
 
             start = time.monotonic()
+            # Longer than the bound below, so waiting it out would fail the test
             with (
                 pytest.raises(OperationInProgressError),
                 structure_lock(tmp_path, timeout=0.5),
@@ -412,7 +413,7 @@ class TestContentionLatch:
         # Latched again, the next caller would fail fast; cleared, it waits out
         # the holder that goes away mid-wait
         fd = hold_lock(path)
-        threading.Timer(0.2, lambda: os.close(fd)).start()
+        threading.Timer(0.1, lambda: os.close(fd)).start()
 
         with structure_lock(tmp_path, timeout=5.0):
             assert not _probe(path)
