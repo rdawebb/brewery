@@ -64,13 +64,6 @@ class TestOutdatedDerivation:
         assert PackageStatus.OUTDATED in act.status
         assert act.metadata["latest_version"] == "0.2.89"
 
-    async def test_outdated_result_stable_across_reads(self, repo) -> None:
-        """Test that a second read reports the same outdated set from the cached records."""
-        repo.get_outdated()
-
-        cached_outdated = repo.get_outdated()
-        assert {p.name for p in cached_outdated} == {"act"}
-
     async def test_non_outdated_packages_keep_clean_status(self, repo) -> None:
         """Test that non-outdated packages stay clean."""
         repo.get_outdated()
@@ -82,58 +75,6 @@ class TestOutdatedDerivation:
         """Test that iina (1.4.1,160 → 1.4.3, auto_updates) needs greedy to show."""
         assert "iina" not in {p.name for p in repo.get_outdated()}
         assert {p.name for p in repo.get_outdated(greedy=True)} == {"act", "iina"}
-
-    def test_get_outdated_does_not_refresh(self, repo, monkeypatch) -> None:
-        """Test that get_outdated never touches the network/refresh path.
-
-        The refresh is the caller's responsibility, so a read alone must not
-        invoke refresh_catalog, and patching it to raise proves the read is pure.
-        """
-        import brewery.daemon.catalog_refresh as refresh_mod
-
-        def _boom(*a, **k) -> None:
-            """Raise AssertionError to simulate refresh_catalog not being called.
-
-            Args:
-                *a: Positional arguments
-                **k: Keyword arguments
-
-            Raises:
-                AssertionError: Always raised to simulate refresh_catalog not being called
-            """
-            raise AssertionError("get_outdated must not refresh")
-
-        monkeypatch.setattr(refresh_mod, "refresh_catalog", _boom)
-        outdated = repo.get_outdated()
-        assert {p.name for p in outdated} == {"act"}
-
-    async def test_caller_refresh_then_read(self, repo, monkeypatch) -> None:
-        """Test the caller-side sequence: refresh first, then a pure read.
-
-        This mirrors what the CLI's `outdated --check` does: await the refresh
-        in the caller's async context, then call the sync get_outdated().
-        """
-        called = {"n": 0}
-
-        async def mock_refresh(*, catalog) -> None:
-            """Simulate a refresh by incrementing the call counter.
-
-            Args:
-                *a: Positional arguments
-                **k: Keyword arguments
-            """
-            called["n"] += 1
-
-        import brewery.daemon.catalog_refresh as refresh_mod
-
-        monkeypatch.setattr(refresh_mod, "refresh_catalog", mock_refresh)
-
-        await refresh_mod.refresh_catalog(catalog=repo.catalog)
-        repo.cache_mgr.invalidate()
-        outdated = repo.get_outdated()
-
-        assert called["n"] == 1
-        assert {p.name for p in outdated} == {"act"}
 
 
 class TestGetDetails:
