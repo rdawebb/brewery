@@ -1,4 +1,17 @@
-"""Integration tests for staging casks into a brew-shaped Caskroom and installing them."""
+"""Integration tests for staging casks into a brew-shaped Caskroom and installing them.
+
+The disk images in `tests/fixtures` are prebuilt; to regenerate them, lay out `Foo.app`
+as `_app` does, then run:
+
+    mkdir -p Foo Nested/Inner
+    ditto Foo.app Foo/Foo.app
+    touch Foo/.DS_Store
+    ln -s /Applications Foo/Applications
+    hdiutil create -fs HFS+ -srcfolder Foo -format UDZO Foo.dmg
+
+    ditto -c -k --keepParent Foo.app Nested/Inner/Foo.zip
+    hdiutil create -fs HFS+ -srcfolder Nested -format UDZO Nested.dmg
+"""
 
 from __future__ import annotations
 
@@ -7,8 +20,10 @@ import gzip
 import json
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -34,6 +49,8 @@ from brewery.providers.caskroom import (
 pytestmark = pytest.mark.skipif(
     sys.platform != "darwin", reason="native casks are macOS-only"
 )
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 ARTIFACTS = [
     {"uninstall": [{"quit": "org.example.foo"}]},
@@ -171,18 +188,8 @@ class TestStage:
 
     def test_dmg_stages_without_volume_furniture(self, brew, tmp_path) -> None:
         """Test that a dmg's contents are copied out and the image detached."""
-        src = tmp_path / "src"
-        _app(src)
-        (src / ".DS_Store").write_bytes(b"")
-        (src / "Applications").symlink_to("/Applications")
-        dmg = tmp_path / "Foo.dmg"
-        subprocess.run(
-            ["hdiutil", "create", "-quiet", "-fs", "HFS+", "-srcfolder", str(src),
-             "-format", "UDZO", str(dmg)],
-            check=True,
-        )  # fmt: skip
         download = tmp_path / "download"
-        dmg.rename(download)
+        shutil.copyfile(FIXTURES / "Foo.dmg", download)
 
         staged = stage(_row(), download, brew.caskroom)
 
@@ -293,33 +300,13 @@ def _nested(nested: str):
     )
 
 
-def _dmg(src: Path, dest: Path) -> Path:
-    """Make a dmg of `src`'s contents at `dest`, which hdiutil won't name itself.
-
-    Args:
-        src: The directory to image.
-        dest: The dmg's path.
-
-    Returns:
-        `dest`.
-    """
-    dmg = dest.with_name(f"{dest.name}.dmg")
-    subprocess.run(
-        ["hdiutil", "create", "-quiet", "-fs", "HFS+", "-srcfolder", str(src),
-         "-format", "UDZO", str(dmg)],
-        check=True,
-    )  # fmt: skip
-    return dmg.rename(dest)
-
-
 class TestStageNested:
     """Tests for stage with a `nested` container."""
 
-    def test_zip_in_dmg_stages(self, brew, tmp_path, zipped) -> None:
+    def test_zip_in_dmg_stages(self, brew, tmp_path) -> None:
         """Test that a zip is unpacked from the dmg it ships in, leaving no temp dir."""
-        (tmp_path / "outer" / "Inner").mkdir(parents=True)
-        zipped.rename(tmp_path / "outer" / "Inner" / "Foo.zip")
-        download = _dmg(tmp_path / "outer", tmp_path / "download")
+        download = tmp_path / "download"
+        shutil.copyfile(FIXTURES / "Nested.dmg", download)
 
         staged = stage(_nested("Inner/Foo.zip"), download, brew.caskroom)
 
@@ -332,14 +319,9 @@ class TestStageNested:
 
     def test_dmg_in_zip_stages(self, brew, tmp_path) -> None:
         """Test that a dmg is unpacked from the zip it ships in."""
-        src = tmp_path / "src"
-        _app(src)
-        (tmp_path / "outer").mkdir()
-        _dmg(src, tmp_path / "outer" / "Foo.dmg")
         download = tmp_path / "download"
-        subprocess.run(
-            ["ditto", "-c", "-k", str(tmp_path / "outer"), str(download)], check=True
-        )
+        with zipfile.ZipFile(download, "w") as archive:
+            archive.write(FIXTURES / "Foo.dmg", "Foo.dmg")
 
         staged = stage(_nested("Foo.dmg"), download, brew.caskroom)
 
