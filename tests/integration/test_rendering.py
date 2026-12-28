@@ -22,9 +22,6 @@ def render(monkeypatch):
     Pins renderers._terminal_size so package_table resolves its column widths
     deterministically regardless of the real terminal.
 
-    Args:
-        renderable: The Rich renderable to render.
-
     Returns:
         A function that renders a Rich renderable to plain, color-stripped text.
     """
@@ -124,7 +121,7 @@ class TestCompactOutput:
         formulae, _, casks = out.partition("==> Casks")
         assert "==> Formulae" in formulae
         assert "1 outdated" in formulae  # act (0.2.88 -> 0.2.89)
-        # Formulae under Formulae, the cask under Casks.
+        # Formulae under Formulae, the cask under Casks
         assert "act" in formulae and "yazi" in formulae
         assert "iina" in casks and "iina" not in formulae
 
@@ -144,7 +141,7 @@ class TestCompactOutput:
         )
 
         lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
-        # Header line plus one line per formula (act, yazi), each on its own row.
+        # Header line plus one line per formula (act, yazi), each on its own row
         assert "==> Formulae" in lines[0]
         assert any(ln.startswith("act") for ln in lines[1:])
         assert any(ln.startswith("yazi") for ln in lines[1:])
