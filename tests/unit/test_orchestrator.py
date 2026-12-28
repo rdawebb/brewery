@@ -49,13 +49,10 @@ def _tab(name: str = "x") -> BottleTabInfo:
     """Create a mock BottleTabInfo for testing.
 
     Args:
-        name: The name of the formula.
-        version: The version of the formula.
-        bottle_sha256: The SHA256 checksum of the bottle.
-        revision: The revision number of the formula.
+        name: The name of the formula (unused).
 
     Returns:
-        BottleTabInfo: The bottle tab information.
+        The bottle tab information.
     """
     return BottleTabInfo(
         homebrew_version="5.1",
@@ -253,9 +250,13 @@ class MockTab:
             version: The version of the formula.
             bottle_sha256: The SHA256 checksum of the bottle.
             revision: The revision of the formula.
+            rebuild: The rebuild number of the bottle.
 
         Returns:
             The tab for the formula.
+
+        Raises:
+            ManifestError: The formula is one that should fail.
         """
         if name in self.fail:
             raise ManifestError("no tab")
@@ -390,7 +391,7 @@ def _make(cat, dl, tabf, brew, native=None, order=None, cfg=CFG, **kw) -> Orches
 
         def mock_native(
             name, fr, bottle_path, tab, on_request, aliases, rt_deps, old_keg
-        ) -> Orchestrator:
+        ) -> _NativeResult:
             """Mock native installation function.
 
             Args:
@@ -398,10 +399,10 @@ def _make(cat, dl, tabf, brew, native=None, order=None, cfg=CFG, **kw) -> Orches
                 fr: The formula reference.
                 bottle_path: The path to the bottle.
                 tab: The tab for the formula.
-                on_request: The request callback.
+                on_request: Whether the user asked for the formula.
                 aliases: Aliases for the formula.
                 rt_deps: Runtime dependencies for the formula.
-                old_kegs: Optional path of the old keg to be removed.
+                old_keg: Optional path of the old keg to be removed.
 
             Returns:
                 The result of the native installation.
@@ -990,8 +991,8 @@ class TestSourceFetch:
         assert set(report.outcomes.values()) == {Outcome.BREW_BUILD}
 
 
-class TestKegOnlyPostInstall:
-    """Tests for keg-only formulas and their post-install behavior."""
+class TestReport:
+    """Tests for what the worker is handed and what the report records."""
 
     async def test_aliases_resolved_on_loop_thread_not_worker(self) -> None:
         """Tests that aliases are resolved on the loop thread, not the worker thread."""
@@ -1131,6 +1132,10 @@ class TestKegOnlyPostInstall:
         assert "kaboom" in report.errors["lib"]
         assert report.outcomes["other"] is Outcome.NATIVE  # Sibling unaffected
         assert report.outcomes["app"] is Outcome.SKIPPED_DEP_FAILED  # Dependent skipped
+
+
+class TestKegOnlyPostInstall:
+    """Tests for keg-only formulas and their post-install behavior."""
 
     async def test_keg_only_reports_native_keg_only(self) -> None:
         """Tests that keg-only formulas are reported as native keg-only."""

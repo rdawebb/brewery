@@ -1,4 +1,4 @@
-"""Unit tests for the installed formulae an install upgrades."""
+"""Unit tests for what an install pours, upgrades, refuses and builds."""
 
 from __future__ import annotations
 

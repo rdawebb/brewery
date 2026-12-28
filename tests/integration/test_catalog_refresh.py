@@ -208,12 +208,11 @@ class TestRepoIndex:
         monkeypatch.setattr(cr, "current_platform", lambda: _INTEL)
 
     @staticmethod
-    def _client(http_client, fixture_text, repo_resp):
+    def _client(http_client, repo_resp):
         """A client serving both upstream feeds unchanged plus the repo index.
 
         Args:
             http_client: The MockHTTPClient factory.
-            fixture_text: The fixture text data.
             repo_resp: The response for the repo index.
 
         Returns:
@@ -228,7 +227,7 @@ class TestRepoIndex:
     ) -> None:
         """Test that a 200 loads the index as repo bottles, not as casks."""
         body = fixture_text["index"].encode()
-        client = self._client(http_client, fixture_text, ok(body, ETag='"i1"'))
+        client = self._client(http_client, ok(body, ETag='"i1"'))
 
         await refresh_catalog(empty_catalog, client=client)
 
@@ -244,10 +243,10 @@ class TestRepoIndex:
         body = fixture_text["index"].encode()
         await refresh_catalog(
             empty_catalog,
-            client=self._client(http_client, fixture_text, ok(body, ETag='"i1"')),
+            client=self._client(http_client, ok(body, ETag='"i1"')),
         )
 
-        second = self._client(http_client, fixture_text, not_modified())
+        second = self._client(http_client, not_modified())
         await refresh_catalog(empty_catalog, client=second)
 
         sent = next(h for url, h in second.requests if url == _REPO_FEED.url)
@@ -256,7 +255,7 @@ class TestRepoIndex:
         assert count.fetchone()[0] == 2
 
     async def test_blank_repo_url_skips_the_index(
-        self, empty_catalog, fixture_text, http_client, monkeypatch
+        self, empty_catalog, http_client, monkeypatch
     ) -> None:
         """Test that turning the repo off means no request for its index."""
         monkeypatch.setenv("BREWERY_CONFIG_HOME", str(empty_catalog.db_path.parent))

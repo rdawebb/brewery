@@ -233,6 +233,36 @@ class TestRunInstall:
         cfg = MockOrchestrator.last.kwargs["config"]
         assert cfg.prefix == mock_env.prefix
 
+    async def test_core_bottle_tab_is_fetched_on_the_live_client(
+        self, patched, ports, mock_env, monkeypatch
+    ) -> None:
+        """Test that a bottle the repo didn't supply gets its tab from GHCR."""
+        calls: list = []
+
+        async def fetch(client, **kw) -> str:
+            """Record the client and digest the tab was fetched with.
+
+            Args:
+                client: The HTTP client.
+                **kw: The tab fetcher's keywords.
+
+            Returns:
+                A sentinel tab.
+            """
+            calls.append((client, kw["bottle_sha256"]))
+            return "tab"
+
+        monkeypatch.setattr(svc, "fetch_bottle_tab", fetch)
+        await _install(["wget"], ports, env=mock_env)
+
+        assert MockOrchestrator.last is not None
+        tf = MockOrchestrator.last.kwargs["tab_fetcher"]
+        tab = await tf(
+            name="wget", version="1", bottle_sha256="s", revision=0, rebuild=0
+        )
+        assert tab == "tab"
+        assert calls == [(patched, "s")]
+
 
 class TestRunUpgrade:
     """Tests for run_upgrade."""
@@ -278,36 +308,6 @@ class TestRunUpgrade:
         assert MockOrchestrator.last is not None
         cfg = MockOrchestrator.last.kwargs["config"]
         assert cfg.prefix == mock_env.prefix
-
-    async def test_core_bottle_tab_is_fetched_on_the_live_client(
-        self, patched, ports, mock_env, monkeypatch
-    ) -> None:
-        """Test that a bottle the repo didn't supply gets its tab from GHCR."""
-        calls: list = []
-
-        async def fetch(client, **kw) -> str:
-            """Record the client and digest the tab was fetched with.
-
-            Args:
-                client: The HTTP client.
-                **kw: The tab fetcher's keywords.
-
-            Returns:
-                A sentinel tab.
-            """
-            calls.append((client, kw["bottle_sha256"]))
-            return "tab"
-
-        monkeypatch.setattr(svc, "fetch_bottle_tab", fetch)
-        await _install(["wget"], ports, env=mock_env)
-
-        assert MockOrchestrator.last is not None
-        tf = MockOrchestrator.last.kwargs["tab_fetcher"]
-        tab = await tf(
-            name="wget", version="1", bottle_sha256="s", revision=0, rebuild=0
-        )
-        assert tab == "tab"
-        assert calls == [(patched, "s")]
 
 
 class TestRepoGate:

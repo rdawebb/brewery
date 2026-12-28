@@ -221,7 +221,9 @@ class TestRemoveRack:
 
     def test_missing_dir_is_noop(self, tmp_path) -> None:
         """Test that a missing cellar dir is a clean no-op (already-removed success path)."""
-        remove_rack(tmp_path / "Cellar" / "ghost", tmp_path / "prefix", "ghost")
+        prefix = tmp_path / "prefix"
+        remove_rack(tmp_path / "Cellar" / "ghost", prefix, "ghost")
+        assert not prefix.exists()  # Not even a lock file
 
     def test_unlinks_all_versions_then_removes(self, tmp_path, monkeypatch) -> None:
         """Test that every version keg is unlinked before the formula's cellar dir is removed."""

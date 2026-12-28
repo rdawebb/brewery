@@ -108,8 +108,8 @@ class TestCleanupGate:
         _stamp_path(tmp_path).write_text("not-a-number")
         assert due_for_cleanup(tmp_path) is True  # ValueError -> due
 
-    def test_mark_round_trip_atomic(self, tmp_path) -> None:
-        """Test that mark_cleanup_run is atomic."""
+    def test_mark_round_trip_leaves_no_tmp(self, tmp_path) -> None:
+        """Test that mark_cleanup_run writes the time and leaves no temp file behind."""
         mark_cleanup_run(tmp_path, at=12345)
         assert _stamp_path(tmp_path).read_text() == "12345"
         assert list(tmp_path.glob("*.tmp")) == []  # No temp left behind
@@ -174,7 +174,10 @@ class TestComposition:
     """Test composition of retention strategies."""
 
     def test_union_and_size_credits_prior_removals(self, tmp_path) -> None:
-        """Test that the size cap retention strategy evicts all stale versions when active is over the budget."""
+        """Test that the size cap counts what the age limit already freed.
+
+        Four 2MB kegs against a 5MB cap: age takes 1.0, so the cap takes only 2.0.
+        """
         cellar = tmp_path / "Cellar"
         active = _install(cellar, "wget", "4.0", time=400, nbytes=2 * MB)
         _install(cellar, "wget", "1.0", time=100, replaced_at=1000, nbytes=2 * MB)
