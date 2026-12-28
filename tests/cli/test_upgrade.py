@@ -36,10 +36,13 @@ def upgrades(monkeypatch):
         monkeypatch: The pytest monkeypatch fixture.
 
     Returns:
-        A callable configuring the five-tuple result and returning the call log.
+        A callable configuring the four-tuple result and the caveats to report, and
+        returning the call log.
     """
 
-    def _arrange(upgraded=(), current=(), advisories=(), failures=(), raises=None):
+    def _arrange(
+        upgraded=(), current=(), advisories=(), failures=(), caveats=(), raises=None
+    ):
         calls: list[dict] = []
 
         async def _upgrade(repo, names, kind, *, greedy=False, progress=None, **kwargs):
@@ -54,6 +57,7 @@ def upgrades(monkeypatch):
                     "selected": kwargs.get("selected"),
                 }
             )
+            kwargs["caveats"].extend(caveats)  # Kept even by a run that then fails
             if raises is not None:
                 raise raises
 
@@ -301,6 +305,25 @@ class TestReporting:
 
         assert result.exit_code == EXIT_USER_ERROR
         assert "curl - checksum mismatch" in result.output
+
+    def test_caveats_follow_the_summary(self, run, upgrades) -> None:
+        """Test that a step left to the user prints after the summary, as plain text."""
+        upgrades(upgraded=[_pkg("foo")], caveats=[("foo", "open [/tmp/Foo.app]")])
+
+        result = run(["upgrade", "--yes"])
+
+        assert result.exit_code == 0
+        summary = result.output.index("Upgraded 1 package(s)")
+        assert result.output.index("foo open [/tmp/Foo.app]") > summary
+
+    def test_a_failed_run_still_prints_the_caveats_it_kept(self, run, upgrades) -> None:
+        """Test that a cask upgraded before a run fails still shows its caveat."""
+        upgrades(raises=RuntimeError("bug"), caveats=[("foo", "open /tmp/Foo.app")])
+
+        result = run(["upgrade", "--yes"])
+
+        assert result.exit_code != 0
+        assert "foo open /tmp/Foo.app" in result.output
 
     def test_a_pinned_warning_is_advisory(self, run, upgrades) -> None:
         """Test that PinnedPackageWarning prints and exits 0.
