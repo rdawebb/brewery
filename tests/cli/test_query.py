@@ -352,3 +352,12 @@ class TestCleanup:
         cleans()
 
         assert run([alias]).exit_code == 0
+
+
+class TestSuccessExitCodes:
+    """Tests that the read-only commands never invent a non-zero code."""
+
+    @pytest.mark.parametrize("argv", [["list"], ["outdated"], ["search", "wget"]])
+    def test_a_read_only_command_exits_zero(self, run, argv) -> None:
+        """Test that reading the real repository is never itself a failure."""
+        assert run(argv).exit_code == 0

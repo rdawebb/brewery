@@ -54,12 +54,6 @@ def app() -> ExtendedTyper:
         raise PackageNotFoundError(package="nope")
 
     @app.command()
-    @command_error(interrupt_hint="brewery hinted <name>")
-    def hinted() -> None:
-        """Hinted command."""
-        raise KeyboardInterrupt
-
-    @app.command()
     @command_error()
     def unhinted() -> None:
         """Unhinted command."""
@@ -139,15 +133,7 @@ class TestErrorMapping:
 
 
 class TestKeyboardInterrupt:
-    """Test that Ctrl-C exits 130, and names the resume command when one is configured."""
-
-    def test_hinted_exits_130_and_names_the_command(self, app) -> None:
-        """Test that Ctrl-C tells the user how to resume the work it abandoned."""
-        result = runner.invoke(app, ["hinted"])
-
-        assert result.exit_code == EXIT_INTERRUPTED
-        assert "Interrupted" in result.output
-        assert "brewery hinted" in result.output
+    """Test that Ctrl-C exits 130; the CLI install tests cover the resume hint."""
 
     def test_unhinted_exits_130_silently(self, app) -> None:
         """Test that a command with no resume hint offers none."""

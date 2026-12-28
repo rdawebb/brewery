@@ -14,7 +14,12 @@ from brewery.cli import output as output_mod
 from brewery.cli.commands import install as install_mod
 from brewery.cli.commands import uninstall as uninstall_mod
 from brewery.core import sudo as sudo_mod
-from brewery.core.errors import EXIT_USER_ERROR, AlreadyInstalledWarning
+from brewery.core.errors import (
+    EXIT_TRANSIENT_ERROR,
+    EXIT_USER_ERROR,
+    AlreadyInstalledWarning,
+    TransientError,
+)
 from brewery.core.models import Package, PackageKind
 
 
@@ -326,6 +331,24 @@ class TestInstall:
 
         assert result.exit_code == 0
         assert "already installed" in result.output
+
+    def test_a_raised_error_decides_the_exit_code(self, run, installs) -> None:
+        """Test that install maps a raised error to its class's exit code.
+
+        A transient error, as its code is one an unhandled exception can't give.
+        """
+        installs(raises=TransientError("network"))
+
+        assert run(["install", "wget", "--yes"]).exit_code == EXIT_TRANSIENT_ERROR
+
+    def test_an_interrupt_exits_with_the_shell_convention(self, run, installs) -> None:
+        """Test that Ctrl-C exits 130 and says how to resume."""
+        installs(raises=KeyboardInterrupt)
+
+        result = run(["install", "wget", "--yes"])
+
+        assert result.exit_code == 130
+        assert "Interrupted. Re-run brewery install <name>" in result.output
 
     def test_the_add_alias_reaches_the_same_command(self, run, installs) -> None:
         """Test that `brewery add` is `brewery install`."""
