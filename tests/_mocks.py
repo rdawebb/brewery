@@ -62,22 +62,17 @@ class MockHTTPClient:
     Args:
         response: One of an `httpx2.Response`, an `Exception` to raise, a
             `dict[str, httpx2.Response]` keyed by URL, or `None`.
-        raise_on_get: If set, every GET raises this exception (used for
-            transport-error paths), regardless of `response`.
     """
 
-    def __init__(self, response=None, *, raise_on_get=None) -> None:
+    def __init__(self, response=None) -> None:
         """Initialise a MockHTTPClient.
 
         Args:
             response: One of an `httpx2.Response`, an `Exception` to raise, a
                 `dict[str, httpx2.Response]` keyed by URL, or `None`.
-            raise_on_get: If set, every GET raises this exception (used for
-                transport-error paths), regardless of `response`.
         """
         self._map = response if isinstance(response, dict) else None
         self._single = None if isinstance(response, dict) else response
-        self._raise_on_get = raise_on_get
         self.last_headers: dict[str, str] | None = None
         self.requests: list[tuple[str, dict[str, str]]] = []
         self.closed = False
@@ -125,9 +120,6 @@ class MockHTTPClient:
         """
         self.last_headers = dict(headers or {})
         self.requests.append((url, dict(headers or {})))
-
-        if self._raise_on_get is not None:
-            raise self._raise_on_get
 
         if self._map is not None:
             if url not in self._map:

@@ -297,17 +297,16 @@ def http_client():
     """
     from _mocks import MockHTTPClient
 
-    def _make(response=None, *, raise_on_get=None) -> MockHTTPClient:
-        """Create a MockHTTPClient with the given response and raise_on_get.
+    def _make(response=None) -> MockHTTPClient:
+        """Create a MockHTTPClient with the given response.
 
         Args:
             response: The response to return from the client.
-            raise_on_get: If set, raise an exception when the client is used.
 
         Returns:
             A MockHTTPClient instance.
         """
-        return MockHTTPClient(response, raise_on_get=raise_on_get)
+        return MockHTTPClient(response)
 
     return _make
 

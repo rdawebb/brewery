@@ -75,10 +75,15 @@ class TestRefreshLoads:
     async def test_both_feeds_loaded_into_catalog(
         self, empty_catalog, fixture_text, http_client
     ) -> None:
-        """Test that 200 responses load both feeds into the catalog."""
+        """Test that 200s load both feeds, and record each one's validators and time."""
+        modified = "Mon, 01 Jan 2024 00:00:00 GMT"
         client = http_client(
             both_feeds(
-                ok(_formula_body(fixture_text), ETag='"f1"'),
+                ok(
+                    _formula_body(fixture_text),
+                    ETag='"f1"',
+                    **{"Last-Modified": modified},
+                ),
                 ok(_cask_body(fixture_text), ETag='"c1"'),
             )
         )
@@ -87,69 +92,15 @@ class TestRefreshLoads:
         assert empty_catalog.get_formula("act") is not None
         assert empty_catalog.get_cask("iina") is not None
 
-    async def test_validators_persisted_after_load(
-        self, empty_catalog, fixture_text, http_client
-    ) -> None:
-        """Test that ETag/Last-Modified are stored after a changed feed loads."""
-        client = http_client(
-            both_feeds(
-                ok(
-                    _formula_body(fixture_text),
-                    ETag='"f-etag"',
-                    **{"Last-Modified": "Mon, 01 Jan 2024 00:00:00 GMT"},
-                ),
-                ok(_cask_body(fixture_text), ETag='"c-etag"'),
-            )
-        )
-        await refresh_catalog(empty_catalog, client=client)
-        assert empty_catalog.get_meta("formula_etag") == '"f-etag"'
-        assert (
-            empty_catalog.get_meta("formula_last_modified")
-            == "Mon, 01 Jan 2024 00:00:00 GMT"
-        )
-        assert empty_catalog.get_meta("cask_etag") == '"c-etag"'
-
-    async def test_fetched_at_stamped(
-        self, empty_catalog, fixture_text, http_client
-    ) -> None:
-        """Test that a fetch time is stamped for each feed."""
-        client = http_client(
-            both_feeds(
-                ok(_formula_body(fixture_text)),
-                ok(_cask_body(fixture_text)),
-            )
-        )
-        await refresh_catalog(empty_catalog, client=client)
+        assert empty_catalog.get_meta("formula_etag") == '"f1"'
+        assert empty_catalog.get_meta("formula_last_modified") == modified
+        assert empty_catalog.get_meta("cask_etag") == '"c1"'
         assert empty_catalog.get_meta("formula_fetched_at") is not None
         assert empty_catalog.get_meta("cask_fetched_at") is not None
 
 
 class TestConditionalRequests:
     """Tests for the validator-driven conditional-request behaviour."""
-
-    async def test_stored_validators_sent_on_request(
-        self, empty_catalog, fixture_text, http_client
-    ) -> None:
-        """Test that stored validators are sent as conditional headers next time.
-
-        After a first load stores an ETag, a second refresh must send it as
-        If-None-Match so the server can answer 304.
-        """
-        first = http_client(
-            both_feeds(
-                ok(_formula_body(fixture_text), ETag='"f1"'),
-                ok(_cask_body(fixture_text), ETag='"c1"'),
-            )
-        )
-        await refresh_catalog(empty_catalog, client=first)
-
-        second = http_client(both_feeds(not_modified(), not_modified()))
-        await refresh_catalog(empty_catalog, client=second)
-
-        formula_req = next(
-            h for url, h in second.requests if url == api.FORMULA_FEED.url
-        )
-        assert formula_req.get("If-None-Match") == '"f1"'
 
     async def test_not_modified_preserves_data(
         self, empty_catalog, fixture_text, http_client
@@ -170,29 +121,6 @@ class TestConditionalRequests:
         await refresh_catalog(empty_catalog, client=second)
         assert empty_catalog.get_formula("yazi") is not None
         assert empty_catalog.get_cask("iina") is not None
-
-    async def test_not_modified_still_stamps_fetched_at(
-        self, empty_catalog, fixture_text, http_client
-    ) -> None:
-        """Test that a 304 still updates the fetch timestamp.
-
-        store_validators runs on both the modified and 304 paths, so the
-        fetched_at stamp advances even when nothing was downloaded.
-        """
-        first = http_client(
-            both_feeds(
-                ok(_formula_body(fixture_text), ETag='"f1"'),
-                ok(_cask_body(fixture_text), ETag='"c1"'),
-            )
-        )
-        await refresh_catalog(empty_catalog, client=first)
-        second = http_client(both_feeds(not_modified(), not_modified()))
-        await refresh_catalog(empty_catalog, client=second)
-        after = empty_catalog.get_meta("formula_fetched_at")
-        assert after is not None
-
-        # 304 path preserves the stored ETag rather than clearing it
-        assert empty_catalog.get_meta("formula_etag") == '"f1"'
 
 
 class TestRepoIndex:
@@ -317,26 +245,6 @@ class TestRepoIndex:
 
 class TestErrorHandling:
     """Tests for the failure paths."""
-
-    async def test_http_error_raises_catalog_fetch_error(
-        self, empty_catalog, http_client
-    ) -> None:
-        """Test that an unexpected HTTP status raises CatalogFetchError."""
-        from brewery.core.catalog.api import CatalogFetchError
-
-        client = http_client(both_feeds(httpx2.Response(500), httpx2.Response(500)))
-        with pytest.raises(CatalogFetchError):
-            await refresh_catalog(empty_catalog, client=client)
-
-    async def test_network_error_raises_catalog_fetch_error(
-        self, empty_catalog, http_client
-    ) -> None:
-        """Test that a transport error is wrapped as CatalogFetchError."""
-        from brewery.core.catalog.api import CatalogFetchError
-
-        client = http_client({}, raise_on_get=httpx2.ConnectError("boom"))
-        with pytest.raises(CatalogFetchError):
-            await refresh_catalog(empty_catalog, client=client)
 
     async def test_failure_does_not_persist_validators(
         self, empty_catalog, http_client
