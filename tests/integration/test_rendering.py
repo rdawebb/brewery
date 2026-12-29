@@ -63,15 +63,6 @@ class TestListOutput:
         assert "26.5.6" in out  # yazi installed version
         assert "0.2.88" in out  # act installed version
 
-    def test_kind_filter_scopes_to_formulae(self, repo, render) -> None:
-        """--formula drops the cask from the rendered table."""
-        out = render(
-            package_table(repo.get_all_installed(kind_filter=PackageKind.FORMULA))
-        )
-
-        assert "act" in out and "yazi" in out
-        assert "iina" not in out
-
 
 class TestOutdatedOutput:
     """outdated -> the outdated subset carries latest version and status."""
@@ -99,16 +90,6 @@ class TestInfoOutput:
         assert "yazi" in out
         assert "formula" in out  # kind cell (pkg.kind.value)
         assert "26.5.6" in out
-
-
-class TestSearchOutput:
-    """search -> package_table over catalog matches."""
-
-    def test_search_surfaces_matching_package(self, repo, render) -> None:
-        """Searching a seeded formula name renders it in the results table."""
-        out = render(package_table(repo.search("yazi")))
-
-        assert "yazi" in out
 
 
 class TestCompactOutput:

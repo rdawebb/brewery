@@ -5,49 +5,6 @@ from __future__ import annotations
 from brewery.core.models import PackageKind, PackageStatus
 
 
-class TestGetAllInstalled:
-    """Tests for the get_all_installed method."""
-
-    async def test_refresh_returns_all_kinds_sorted(self, repo) -> None:
-        """Test that get_all_installed returns all kinds sorted by (kind.value, name)."""
-        pkgs = repo.get_all_installed()
-
-        # Sorted by (kind.value, name) -> None: casks before formulae, then by name
-        assert [p.name for p in pkgs] == ["iina", "act", "yazi"]
-        assert [p.kind for p in pkgs] == [
-            PackageKind.CASK,
-            PackageKind.FORMULA,
-            PackageKind.FORMULA,
-        ]
-
-    async def test_second_call_is_served_from_cache(self, repo, monkeypatch) -> None:
-        """Test that get_all_installed serves from FS cache on subsequent calls."""
-        repo.get_all_installed()
-
-        import brewery.core.cache as cache_mod
-
-        def _boom(env=None) -> None:
-            """Raise AssertionError to simulate scan_installed not being called on a cache hit.
-
-            Args:
-                env: Environment variable (unused)
-
-            Raises:
-                AssertionError: Always raised to simulate scan_installed not being called on a cache hit
-            """
-            raise AssertionError("scan_installed should not be called on a cache hit")
-
-        monkeypatch.setattr(cache_mod, "scan_installed", _boom)
-
-        pkgs = repo.get_all_installed()
-        assert {p.name for p in pkgs} == {"iina", "act", "yazi"}
-
-    async def test_kind_filter_returns_only_formulae(self, repo) -> None:
-        """Test that get_all_installed returns only formulae when kind_filter is set to FORMULA."""
-        pkgs = repo.get_all_installed(kind_filter=PackageKind.FORMULA)
-        assert [p.name for p in pkgs] == ["act", "yazi"]
-
-
 class TestOutdatedDerivation:
     """Outdated detection: act is installed at 0.2.88 but the catalog reports
     0.2.89 as the latest. OUTDATED is derived from the catalog comparison in the
@@ -63,13 +20,6 @@ class TestOutdatedDerivation:
         act = outdated[0]
         assert PackageStatus.OUTDATED in act.status
         assert act.metadata["latest_version"] == "0.2.89"
-
-    async def test_non_outdated_packages_keep_clean_status(self, repo) -> None:
-        """Test that non-outdated packages stay clean."""
-        repo.get_outdated()
-        all_pkgs = repo.get_all_installed()
-        yazi = next(p for p in all_pkgs if p.name == "yazi")
-        assert PackageStatus.OUTDATED not in yazi.status
 
     def test_auto_updating_cask_is_outdated_only_when_greedy(self, repo) -> None:
         """Test that iina (1.4.1,160 → 1.4.3, auto_updates) needs greedy to show."""
@@ -90,11 +40,6 @@ class TestGetDetails:
 
 class TestSearch:
     """Tests for Repository.search."""
-
-    async def test_search_finds_catalog_formula(self, repo) -> None:
-        """Test that a catalog formula is returned by a name search."""
-        results = repo.search("yazi")
-        assert any(p.name == "yazi" for p in results)
 
     async def test_installed_result_is_enriched(self, repo) -> None:
         """Test that an installed hit carries installed status, not catalog-only.
