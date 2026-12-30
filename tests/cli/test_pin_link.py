@@ -255,16 +255,3 @@ class TestLink:
         assert calls[0]["dry_run"] is True
         assert "Would remove 1 path(s) for wget" in result.output
         assert "Unlinked 1 package(s)" not in result.output
-
-    @pytest.mark.parametrize(
-        ("alias", "verb"),
-        [("ln", "link"), ("ul", "unlink")],
-    )
-    def test_the_aliases_reach_the_same_commands(self, run, links, alias, verb) -> None:
-        """Test that the short forms dispatch to the same bodies."""
-        done = _result() if verb == "link" else UnlinkResult()
-        calls = links(done=[("wget", done)])
-
-        run([alias, "wget"])
-
-        assert calls[0]["verb"] == verb

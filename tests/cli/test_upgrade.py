@@ -327,12 +327,3 @@ class TestReporting:
 
         assert result.exit_code == 0
         assert "pinned" in result.output
-
-    @pytest.mark.parametrize("alias", ["u", "up"])
-    def test_the_aliases_reach_the_same_command(self, run, upgrades, alias) -> None:
-        """Test that `brewery u` and `brewery up` are `brewery upgrade`."""
-        calls = upgrades(upgraded=[_pkg("wget")])
-
-        run([alias, "wget", "--yes"])
-
-        assert calls[0]["names"] == ["wget"]

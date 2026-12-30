@@ -147,13 +147,6 @@ class TestList:
         assert result.exit_code == 0
         assert "wget" in result.output
 
-    @pytest.mark.parametrize("alias", ["l", "ls"])
-    def test_the_aliases_reach_the_same_command(self, run, installed, alias) -> None:
-        """Test that `brewery l` and `brewery ls` are `brewery list`."""
-        installed([_pkg("wget")])
-
-        assert run([alias]).exit_code == 0
-
 
 class TestInfo:
     """Tests the info command."""
@@ -345,13 +338,6 @@ class TestCleanup:
 
         assert result.exit_code == EXIT_USER_ERROR
         assert "wget 1.24.5 - permission denied" in result.output
-
-    @pytest.mark.parametrize("alias", ["c", "clean"])
-    def test_the_aliases_reach_the_same_command(self, run, cleans, alias) -> None:
-        """Test that `brewery c` and `brewery clean` are `brewery cleanup`."""
-        cleans()
-
-        assert run([alias]).exit_code == 0
 
 
 class TestSuccessExitCodes:

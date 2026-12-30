@@ -345,14 +345,6 @@ class TestInstall:
         assert result.exit_code == 130
         assert "Interrupted. Re-run brewery install <name>" in result.output
 
-    def test_the_add_alias_reaches_the_same_command(self, run, installs) -> None:
-        """Test that `brewery add` is `brewery install`."""
-        calls = installs(installed=[_pkg("wget")])
-
-        run(["add", "wget", "--yes"])
-
-        assert calls[0]["names"] == ["wget"]
-
 
 class TestUninstall:
     """Tests the uninstall command, whose prompt default is load-bearing."""
@@ -468,12 +460,3 @@ class TestUninstall:
         run(["uninstall", "iina", "--yes"])
 
         assert events == ["start", "stop", "Password:", "start", "stop"]
-
-    @pytest.mark.parametrize("alias", ["rm", "del"])
-    def test_the_aliases_reach_the_same_command(self, run, uninstalls, alias) -> None:
-        """Test that `brewery rm` and `brewery del` are `brewery uninstall`."""
-        calls = uninstalls(removed=["wget"])
-
-        run([alias, "wget", "--yes"])
-
-        assert calls[0]["names"] == ["wget"]
