@@ -206,15 +206,6 @@ class TestPromptBranches:
         assert "rust →" not in result.output
         assert result.output.index("llvm") < result.output.index("Upgrade: rust?")
 
-    def test_declining_a_named_upgrade_does_nothing(self, run, upgrades) -> None:
-        """Test that answering no to a named upgrade never reaches the service."""
-        calls = upgrades()
-
-        result = run(["upgrade", "wget"], input="n\n")
-
-        assert result.exit_code == 0
-        assert calls == []
-
     def test_a_bare_upgrade_lists_what_is_outdated_first(
         self, run, upgrades, outdated, repo
     ) -> None:
@@ -228,16 +219,15 @@ class TestPromptBranches:
         assert "wget → 1.25.0" in result.output
         assert calls[0]["names"] is None
 
-    def test_declining_the_bulk_upgrade_does_nothing(
-        self, run, upgrades, outdated, repo
-    ) -> None:
-        """Test that answering no to the bulk prompt never reaches the service."""
-        outdated([_pkg("wget", "1.24.5", latest="1.25.0")], repo)
+    @pytest.mark.parametrize("args", [["upgrade"], ["upgrade", "wget"]])
+    def test_declining_upgrades_nothing(self, run, upgrades, args) -> None:
+        """Test that answering no to either prompt never reaches the service."""
         calls = upgrades()
 
-        result = run(["upgrade"], input="n\n")
+        result = run(args, input="n\n")
 
         assert result.exit_code == 0
+        assert "Cancelled" in result.output  # It did ask
         assert calls == []
 
     def test_nothing_outdated_short_circuits_before_prompting(

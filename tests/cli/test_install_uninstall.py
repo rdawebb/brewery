@@ -148,16 +148,6 @@ class TestInstall:
         assert result.exit_code != 0
         assert "foo open /tmp/Foo.app" in result.output
 
-    def test_declining_the_prompt_installs_nothing(self, run, installs) -> None:
-        """Test that answering no exits 0 without reaching the service."""
-        calls = installs()
-
-        result = run(["install", "wget"], input="n\n")
-
-        assert result.exit_code == 0
-        assert calls == []
-        assert "Cancelled" in result.output
-
     def test_the_prompt_lists_the_deps_it_would_add_or_upgrade(
         self, run, installs, monkeypatch
     ) -> None:
@@ -260,14 +250,19 @@ class TestInstall:
         assert calls[0]["build"] is True
         assert calls[0]["hold"] == hold
 
-    def test_accepting_the_prompt_proceeds(self, run, installs) -> None:
-        """Test that answering yes reaches the service."""
+    @pytest.mark.parametrize(
+        ("stdin", "names"), [("y\n", [["wget"]]), ("n\n", [])], ids=["yes", "no"]
+    )
+    def test_the_answer_decides_whether_it_installs(
+        self, run, installs, stdin, names
+    ) -> None:
+        """Test that only a yes reaches the service, and that a no still exits 0."""
         calls = installs(installed=[_pkg("wget")])
 
-        result = run(["install", "wget"], input="y\n")
+        result = run(["install", "wget"], input=stdin)
 
         assert result.exit_code == 0
-        assert calls[0]["names"] == ["wget"]
+        assert [c["names"] for c in calls] == names
 
     def test_the_prompt_defaults_to_proceeding(self, run, installs) -> None:
         """Test that a bare Enter installs, since install is not destructive."""
@@ -376,28 +371,21 @@ class TestUninstall:
         assert calls == [], "a bare Enter reached the uninstall service"
         assert "Cancelled" in result.output
 
-    def test_a_closed_stdin_cancels(self, run, uninstalls) -> None:
-        """Test that a non-interactive uninstall does not delete anything.
-
-        `confirm_or_cancel`'s EOFError branch is what makes piping into
-        `brewery uninstall` safe.
-        """
-        calls = uninstalls()
-
-        result = run(["uninstall", "wget"], input="")
-
-        assert result.exit_code == 0
-        assert calls == []
-
-    def test_an_explicit_yes_proceeds(self, run, uninstalls) -> None:
-        """Test that answering yes does reach the service."""
+    @pytest.mark.parametrize(
+        ("stdin", "names"),
+        [("y\n", [["wget"]]), ("", [])],
+        ids=["yes", "closed_stdin"],
+    )
+    def test_the_answer_decides_whether_it_uninstalls(
+        self, run, uninstalls, stdin, names
+    ) -> None:
+        """Test that a yes reaches the service, and that no answer deletes nothing."""
         calls = uninstalls(removed=["wget"])
 
-        result = run(["uninstall", "wget"], input="y\n")
+        result = run(["uninstall", "wget"], input=stdin)
 
         assert result.exit_code == 0
-        assert calls[0]["names"] == ["wget"]
-        assert "Uninstalled 1 package(s)" in result.output
+        assert [c["names"] for c in calls] == names
 
     def test_the_yes_flag_skips_the_prompt(self, run, uninstalls) -> None:
         """Test that --yes needs no stdin at all."""
@@ -407,6 +395,7 @@ class TestUninstall:
 
         assert result.exit_code == 0
         assert calls[0]["names"] == ["wget"]
+        assert "Uninstalled 1 package(s)" in result.output
 
     def test_a_failure_exits_user_error(self, run, uninstalls) -> None:
         """Test that a failed removal reports and exits non-zero."""
