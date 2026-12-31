@@ -3,27 +3,15 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from _layout import write_keg
 
 from brewery.core.host import Platform
 from brewery.providers.relocator import keg as keg_mod
 from brewery.providers.relocator import macho as macho_mod
 from brewery.providers.relocator import substitutions as subs_mod
 from brewery.providers.relocator import tools as tools_mod
-
-
-@pytest.fixture
-def make_keg() -> Callable[..., Path]:
-    """Return the shared keg builder, `write_keg(cellar, name, version, ...)`.
-
-    Returns:
-        A callable producing the created keg version directory.
-    """
-    return write_keg
 
 
 @pytest.fixture

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 import pytest
+from _layout import build_keg
 from _locks import held_rack
 
 import brewery.providers.cellar as _cellar
@@ -157,7 +158,7 @@ class TestInstallToCellar:
         assert (dest / "bin" / "openssl").read_bytes() == b"REBUILT"
 
     def test_an_upgrade_repoints_opt_and_keeps_the_old_keg(
-        self, staged_keg, prefix_path, tmp_path, build_keg
+        self, staged_keg, prefix_path, tmp_path
     ) -> None:
         """Test that upgrading moves the opt link without removing the old version."""
         _install(staged_keg, prefix_path, version="3.0")

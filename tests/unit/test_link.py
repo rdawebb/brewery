@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from _layout import write_keg
 from _locks import held_rack
 
 from brewery.core.models import Package, PackageKind, PackageStatus
@@ -19,7 +20,7 @@ def env_prefix(mock_env) -> Path:
 
 
 @pytest.fixture
-def make_pkg(make_keg, mock_env) -> Callable[..., Package]:
+def make_pkg(mock_env) -> Callable[..., Package]:
     """Return a factory building an installed-formula Package backed by a keg.
 
     The keg is created under the shared env's Cellar with one linkable
@@ -35,7 +36,7 @@ def make_pkg(make_keg, mock_env) -> Callable[..., Package]:
         *,
         status: PackageStatus = PackageStatus.NONE,
     ) -> Package:
-        keg = make_keg(mock_env.cellar, name, version, executables=[name])
+        keg = write_keg(mock_env.cellar, name, version, executables=[name])
 
         return Package(
             name=name,

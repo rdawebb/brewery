@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import httpx2
 import pytest
-from _mocks import not_modified, ok
+from _mocks import MockHTTPClient, not_modified, ok
 
 import brewery
 from brewery.core.catalog import Catalog, api
@@ -56,11 +56,9 @@ class MockMetaStore:
 class TestFetchFeed:
     """Tests for fetch_feed."""
 
-    async def test_200_returns_modified_with_body_and_validators(
-        self, http_client
-    ) -> None:
+    async def test_200_returns_modified_with_body_and_validators(self) -> None:
         """Test that a 200 yields modified=True with body and new validators."""
-        client = http_client(
+        client = MockHTTPClient(
             ok(b"[]", ETag='"e1"', **{"Last-Modified": "Mon, 01 Jan 2024"})
         )
         result = await fetch_feed(FORMULA_FEED, client=client)
@@ -69,11 +67,9 @@ class TestFetchFeed:
         assert result.etag == '"e1"'
         assert result.last_modified == "Mon, 01 Jan 2024"
 
-    async def test_304_returns_not_modified_echoing_validators(
-        self, http_client
-    ) -> None:
+    async def test_304_returns_not_modified_echoing_validators(self) -> None:
         """Test that a 304 yields modified=False, no body, echoed validators."""
-        client = http_client(not_modified())
+        client = MockHTTPClient(not_modified())
         result = await fetch_feed(
             FORMULA_FEED, etag='"old"', last_modified="then", client=client
         )
@@ -82,39 +78,39 @@ class TestFetchFeed:
         assert result.etag == '"old"'
         assert result.last_modified == "then"
 
-    async def test_conditional_headers_sent(self, http_client) -> None:
+    async def test_conditional_headers_sent(self) -> None:
         """Test that stored validators become If-None-Match/If-Modified-Since."""
-        client = http_client(not_modified())
+        client = MockHTTPClient(not_modified())
         await fetch_feed(FORMULA_FEED, etag='"e1"', last_modified="when", client=client)
 
         assert client.last_headers is not None
         assert client.last_headers["If-None-Match"] == '"e1"'
         assert client.last_headers["If-Modified-Since"] == "when"
 
-    async def test_no_validators_no_conditional_headers(self, http_client) -> None:
+    async def test_no_validators_no_conditional_headers(self) -> None:
         """Test that absent validators send no conditional headers."""
-        client = http_client(ok(b"[]"))
+        client = MockHTTPClient(ok(b"[]"))
         await fetch_feed(FORMULA_FEED, client=client)
 
         assert client.last_headers is not None
         assert "If-None-Match" not in client.last_headers
         assert "If-Modified-Since" not in client.last_headers
 
-    async def test_unexpected_status_raises(self, http_client) -> None:
+    async def test_unexpected_status_raises(self) -> None:
         """Test that a non-200/304 status raises CatalogFetchError."""
-        client = http_client(httpx2.Response(500))
+        client = MockHTTPClient(httpx2.Response(500))
         with pytest.raises(CatalogFetchError):
             await fetch_feed(FORMULA_FEED, client=client)
 
-    async def test_network_error_wrapped(self, http_client) -> None:
+    async def test_network_error_wrapped(self) -> None:
         """Test that an httpx2 error is wrapped as CatalogFetchError."""
-        client = http_client(httpx2.ConnectError("boom"))
+        client = MockHTTPClient(httpx2.ConnectError("boom"))
         with pytest.raises(CatalogFetchError):
             await fetch_feed(FORMULA_FEED, client=client)
 
-    async def test_missing_response_etag_is_none(self, http_client) -> None:
+    async def test_missing_response_etag_is_none(self) -> None:
         """Test that a 200 without an ETag header yields etag=None."""
-        client = http_client(ok(b"[]"))
+        client = MockHTTPClient(ok(b"[]"))
         result = await fetch_feed(FORMULA_FEED, client=client)
         assert result.etag is None
         assert result.last_modified is None
@@ -123,9 +119,9 @@ class TestFetchFeed:
 class TestUserAgent:
     """Tests that the outgoing User-Agent tracks the packaged version, not a literal."""
 
-    async def test_feed_fetch_sends_versioned_user_agent(self, http_client) -> None:
+    async def test_feed_fetch_sends_versioned_user_agent(self) -> None:
         """Test that fetch_feed identifies itself as brewery/<installed version>."""
-        client = http_client(ok(b"[]"))
+        client = MockHTTPClient(ok(b"[]"))
         await fetch_feed(FORMULA_FEED, client=client)
 
         assert client.last_headers is not None

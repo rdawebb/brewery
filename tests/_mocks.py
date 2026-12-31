@@ -103,7 +103,7 @@ class MockHTTPClient:
         headers: dict[str, str] | None = None,
         timeout: float = 30.0,
         follow_redirects: bool = False,
-    ) -> httpx2.Response | None:
+    ) -> httpx2.Response:
         """Simulate an HTTP GET request.
 
         Args:
@@ -113,10 +113,10 @@ class MockHTTPClient:
             follow_redirects: Whether to follow redirects.
 
         Returns:
-            The canned response for `url`, or None if none was configured.
+            The canned response for `url`.
 
         Raises:
-            AssertionError: If a mapping was given and `url` is not in it.
+            AssertionError: If no response was configured for `url`.
         """
         self.last_headers = dict(headers or {})
         self.requests.append((url, dict(headers or {})))
@@ -129,6 +129,9 @@ class MockHTTPClient:
 
         if isinstance(self._single, Exception):
             raise self._single
+
+        if self._single is None:
+            raise AssertionError(f"unexpected URL fetched: {url}")
 
         return self._single
 

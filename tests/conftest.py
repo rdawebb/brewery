@@ -12,7 +12,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Generator
+from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -20,7 +20,6 @@ import pytest
 
 if TYPE_CHECKING:
     from _layout import Brew
-    from _mocks import MockHTTPClient
 
     from brewery.core.catalog import Catalog
     from brewery.core.config import BreweryENV
@@ -204,33 +203,6 @@ def delays(monkeypatch) -> list[float]:
     return recorded
 
 
-def _build_keg(version_dir: Path) -> Path:
-    """Populate a minimal openssl@3-shaped keg at version_dir and return it.
-
-    Args:
-        version_dir: The directory to populate as a keg version root.
-
-    Returns:
-        The populated version directory.
-    """
-    (version_dir / "bin").mkdir(parents=True)
-    (version_dir / "lib").mkdir()
-
-    exe = version_dir / "bin" / "openssl"
-    exe.write_bytes(b"MACHO-binary")
-    os.chmod(exe, 0o555)
-
-    lib = version_dir / "lib" / "libssl.dylib"
-    lib.write_bytes(b"lib")
-    os.chmod(lib, 0o444)
-
-    os.symlink("libssl.dylib", version_dir / "lib" / "libssl.3.dylib")
-    (version_dir / ".brew").mkdir()
-    (version_dir / ".brew" / "openssl@3.rb").write_bytes(b"class Openssl3\nend\n")
-
-    return version_dir
-
-
 @pytest.fixture
 def staged_keg(tmp_path) -> Path:
     """A staged openssl@3 3.0 keg tree ready for installation or relocation.
@@ -241,17 +213,9 @@ def staged_keg(tmp_path) -> Path:
     Returns:
         The path to the populated keg version directory.
     """
-    return _build_keg(tmp_path / "stage" / "openssl@3" / "3.0")
+    from _layout import build_keg
 
-
-@pytest.fixture
-def build_keg() -> Callable[[Path], Path]:
-    """Return the keg-builder function for tests that need more than one keg.
-
-    Returns:
-        The _build_keg callable, for constructing additional kegs in a test.
-    """
-    return _build_keg
+    return build_keg(tmp_path / "stage" / "openssl@3" / "3.0")
 
 
 @pytest.fixture
@@ -283,32 +247,6 @@ def mock_env(tmp_path, monkeypatch) -> BreweryENV:
     monkeypatch.setattr(config, "_env_cache", env)
 
     return env
-
-
-@pytest.fixture
-def http_client():
-    """Factory for a MockHTTPClient.
-
-    Returns a callable so each test builds its own client with the response
-    shape it needs.
-
-    Returns:
-        A callable taking the same arguments as MockHTTPClient.
-    """
-    from _mocks import MockHTTPClient
-
-    def _make(response=None) -> MockHTTPClient:
-        """Create a MockHTTPClient with the given response.
-
-        Args:
-            response: The response to return from the client.
-
-        Returns:
-            A MockHTTPClient instance.
-        """
-        return MockHTTPClient(response)
-
-    return _make
 
 
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures"

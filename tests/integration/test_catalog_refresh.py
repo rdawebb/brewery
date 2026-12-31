@@ -8,7 +8,7 @@ from typing import Self
 import httpx2
 import msgspec
 import pytest
-from _mocks import both_feeds, not_modified, ok
+from _mocks import MockHTTPClient, both_feeds, not_modified, ok
 
 from brewery.core.catalog import api
 from brewery.core.host import Platform
@@ -73,11 +73,11 @@ class TestRefreshLoads:
     """Tests for the changed-feed load path."""
 
     async def test_both_feeds_loaded_into_catalog(
-        self, empty_catalog, fixture_text, http_client
+        self, empty_catalog, fixture_text
     ) -> None:
         """Test that 200s load both feeds, and record each one's validators and time."""
         modified = "Mon, 01 Jan 2024 00:00:00 GMT"
-        client = http_client(
+        client = MockHTTPClient(
             both_feeds(
                 ok(
                     _formula_body(fixture_text),
@@ -103,21 +103,21 @@ class TestConditionalRequests:
     """Tests for the validator-driven conditional-request behaviour."""
 
     async def test_not_modified_preserves_data(
-        self, empty_catalog, fixture_text, http_client
+        self, empty_catalog, fixture_text
     ) -> None:
         """Test that a 304 leaves previously-loaded data intact.
 
         A refresh that returns 304 for both feeds must not wipe the catalog
         loaded by the prior refresh.
         """
-        first = http_client(
+        first = MockHTTPClient(
             both_feeds(
                 ok(_formula_body(fixture_text), ETag='"f1"'),
                 ok(_cask_body(fixture_text), ETag='"c1"'),
             )
         )
         await refresh_catalog(empty_catalog, client=first)
-        second = http_client(both_feeds(not_modified(), not_modified()))
+        second = MockHTTPClient(both_feeds(not_modified(), not_modified()))
         await refresh_catalog(empty_catalog, client=second)
         assert empty_catalog.get_formula("yazi") is not None
         assert empty_catalog.get_cask("iina") is not None
@@ -136,26 +136,25 @@ class TestRepoIndex:
         monkeypatch.setattr(cr, "current_platform", lambda: _INTEL)
 
     @staticmethod
-    def _client(http_client, repo_resp):
+    def _client(repo_resp) -> MockHTTPClient:
         """A client serving both upstream feeds unchanged plus the repo index.
 
         Args:
-            http_client: The MockHTTPClient factory.
             repo_resp: The response for the repo index.
 
         Returns:
             The client.
         """
-        return http_client(
+        return MockHTTPClient(
             both_feeds(not_modified(), not_modified()) | {_REPO_FEED.url: repo_resp}
         )
 
     async def test_changed_index_loads_rows_and_validators(
-        self, empty_catalog, fixture_text, http_client
+        self, empty_catalog, fixture_text
     ) -> None:
         """Test that a 200 loads the index as repo bottles, not as casks."""
         body = fixture_text["index"].encode()
-        client = self._client(http_client, ok(body, ETag='"i1"'))
+        client = self._client(ok(body, ETag='"i1"'))
 
         await refresh_catalog(empty_catalog, client=client)
 
@@ -165,16 +164,16 @@ class TestRepoIndex:
         assert empty_catalog.get_cask("cmake") is None
 
     async def test_not_modified_keeps_rows_and_sends_the_etag(
-        self, empty_catalog, fixture_text, http_client
+        self, empty_catalog, fixture_text
     ) -> None:
         """Test that a 304 on the next refresh leaves the loaded bottles intact."""
         body = fixture_text["index"].encode()
         await refresh_catalog(
             empty_catalog,
-            client=self._client(http_client, ok(body, ETag='"i1"')),
+            client=self._client(ok(body, ETag='"i1"')),
         )
 
-        second = self._client(http_client, not_modified())
+        second = self._client(not_modified())
         await refresh_catalog(empty_catalog, client=second)
 
         sent = next(h for url, h in second.requests if url == _REPO_FEED.url)
@@ -183,21 +182,21 @@ class TestRepoIndex:
         assert count.fetchone()[0] == 2
 
     async def test_blank_repo_url_skips_the_index(
-        self, empty_catalog, http_client, monkeypatch
+        self, empty_catalog, monkeypatch
     ) -> None:
         """Test that turning the repo off means no request for its index."""
         monkeypatch.setenv("BREWERY_CONFIG_HOME", str(empty_catalog.db_path.parent))
         from brewery.core.settings import write_setting
 
         write_setting("bottles.repo_url", "")
-        client = http_client(both_feeds(not_modified(), not_modified()))
+        client = MockHTTPClient(both_feeds(not_modified(), not_modified()))
 
         await refresh_catalog(empty_catalog, client=client)
 
         assert _REPO_FEED.url not in [url for url, _ in client.requests]
 
     async def test_toggling_the_repo_reparses_the_formula_feed(
-        self, empty_catalog, fixture_text, http_client, monkeypatch
+        self, empty_catalog, fixture_text, monkeypatch
     ) -> None:
         """Test that turning the repo off or on refetches formulae in full, once.
 
@@ -221,7 +220,7 @@ class TestRepoIndex:
 
         async def refresh() -> str | None:
             """Refresh, and return the ETag sent for the formula feed."""
-            client = http_client(
+            client = MockHTTPClient(
                 both_feeds(ok(msgspec.json.encode([obj]), ETag='"f1"'), not_modified())
                 | {_REPO_FEED.url: not_modified()}
             )
@@ -246,9 +245,7 @@ class TestRepoIndex:
 class TestErrorHandling:
     """Tests for the failure paths."""
 
-    async def test_failure_does_not_persist_validators(
-        self, empty_catalog, http_client
-    ) -> None:
+    async def test_failure_does_not_persist_validators(self, empty_catalog) -> None:
         """Test that a failed fetch leaves no validators behind.
 
         The error is raised before store_validators runs, so no ETag is written
@@ -256,7 +253,7 @@ class TestErrorHandling:
         """
         from brewery.core.catalog.api import CatalogFetchError
 
-        client = http_client(both_feeds(httpx2.Response(503), httpx2.Response(200)))
+        client = MockHTTPClient(both_feeds(httpx2.Response(503), httpx2.Response(200)))
         with pytest.raises(CatalogFetchError):
             await refresh_catalog(empty_catalog, client=client)
         assert empty_catalog.get_meta("formula_etag") is None
@@ -266,10 +263,10 @@ class TestClientLifecycle:
     """Tests for client ownership semantics."""
 
     async def test_injected_client_not_closed(
-        self, empty_catalog, fixture_text, http_client
+        self, empty_catalog, fixture_text
     ) -> None:
         """Test that a caller-supplied client is not closed by refresh_catalog."""
-        client = http_client(
+        client = MockHTTPClient(
             both_feeds(
                 ok(_formula_body(fixture_text)),
                 ok(_cask_body(fixture_text)),

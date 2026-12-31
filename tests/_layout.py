@@ -57,6 +57,33 @@ def write_keg(
     return keg
 
 
+def build_keg(version_dir: Path) -> Path:
+    """Populate a minimal openssl@3-shaped keg at version_dir and return it.
+
+    Args:
+        version_dir: The directory to populate as a keg version root.
+
+    Returns:
+        The populated version directory.
+    """
+    (version_dir / "bin").mkdir(parents=True)
+    (version_dir / "lib").mkdir()
+
+    exe = version_dir / "bin" / "openssl"
+    exe.write_bytes(b"MACHO-binary")
+    os.chmod(exe, 0o555)
+
+    lib = version_dir / "lib" / "libssl.dylib"
+    lib.write_bytes(b"lib")
+    os.chmod(lib, 0o444)
+
+    os.symlink("libssl.dylib", version_dir / "lib" / "libssl.3.dylib")
+    (version_dir / ".brew").mkdir()
+    (version_dir / ".brew" / "openssl@3.rb").write_bytes(b"class Openssl3\nend\n")
+
+    return version_dir
+
+
 class Brew:
     """Builds a hermetic Homebrew prefix on disk for the scanner to read."""
 

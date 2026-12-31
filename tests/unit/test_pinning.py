@@ -6,14 +6,15 @@ import os
 from pathlib import Path
 
 import pytest
+from _layout import write_keg
 
 from brewery.providers.pinning import is_pinned, pin, pin_path, unpin
 
 
 @pytest.fixture
-def prefix_and_keg(mock_env, make_keg) -> tuple[Path, Path]:
+def prefix_and_keg(mock_env) -> tuple[Path, Path]:
     """A hermetic prefix holding one installed keg."""
-    keg = make_keg(mock_env.cellar, "wget", "1.25.0")
+    keg = write_keg(mock_env.cellar, "wget", "1.25.0")
 
     return mock_env.prefix, keg
 

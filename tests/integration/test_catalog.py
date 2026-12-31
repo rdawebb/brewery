@@ -8,6 +8,7 @@ import threading
 
 import httpx2
 import pytest
+from _mocks import MockHTTPClient
 from _rows import cask_dict, formula_dict
 
 from brewery.core.catalog import (
@@ -470,12 +471,12 @@ class TestFeedGuards:
         assert empty_catalog.get_cask("firefox") is not None
 
     def test_refresh_does_not_store_validators_for_a_bad_feed(
-        self, empty_catalog, http_client
+        self, empty_catalog
     ) -> None:
         """Test that an empty feed body never advances the stored ETag."""
         empty_catalog.set_meta("formula_etag", '"old"')
 
-        client = http_client(
+        client = MockHTTPClient(
             httpx2.Response(200, content=b"[]", headers={"ETag": '"new"'})
         )
 
