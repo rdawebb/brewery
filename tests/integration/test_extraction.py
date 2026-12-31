@@ -112,12 +112,6 @@ class TestExtractedLayout:
 class TestMemberSafety:
     """Tests the member names and types the filter refuses."""
 
-    def test_path_traversal_rejected(self, tmp_path) -> None:
-        """Test extraction rejects path traversal in member names."""
-        raw = make_tar([("file", "../evil", b"bad", 0o644)])
-        with pytest.raises(ExtractionError, match="unsafe"):
-            extract_bottle(_archive(tmp_path, gzip.compress, raw), tmp_path / "stage")
-
     def test_absolute_symlink_allowed_for_bottles(self, tmp_path) -> None:
         """Test extraction allows absolute symlinks in sha-verified bottle archives."""
         raw = make_tar([("link", "foo/1.0/bin/x", "/usr/local/opt/foo/bin/x")])
@@ -130,23 +124,32 @@ class TestMemberSafety:
         keg = extract_bottle(_archive(tmp_path, gzip.compress, raw), tmp_path / "stage")
         assert os.readlink(keg / "share" / "foo") == "../../../../share/foo"
 
-    def test_escaping_hardlink_rejected(self, tmp_path) -> None:
-        """Test hardlinks escaping the destination are rejected."""
-        raw = make_tar([("hardlink", "foo/1.0/bin/x", "../../../../../etc/passwd")])
-        with pytest.raises(ExtractionError, match="unsafe"):
-            extract_bottle(_archive(tmp_path, gzip.compress, raw), tmp_path / "stage")
-
-    def test_absolute_hardlink_rejected(self, tmp_path) -> None:
-        """Test absolute hardlinks with a leading '/' are rejected."""
-        raw = make_tar([("hardlink", "foo/1.0/bin/x", "/etc/passwd")])
-        with pytest.raises(ExtractionError, match="unsafe"):
-            extract_bottle(_archive(tmp_path, gzip.compress, raw), tmp_path / "stage")
-
     @pytest.mark.parametrize(
         ("entries", "match"),
         [
             pytest.param(
-                [("file", "../evil", b"bad", 0o644)], "unsafe", id="path_traversal"
+                [("file", "../evil", b"bad", 0o644)],
+                "unsafe tar member",
+                id="path_traversal",
+            ),
+            # Stays inside the keg, but no bottle contains one
+            pytest.param(
+                [("file", "foo/1.0/bin/../lib/x", b"ok", 0o644)],
+                "unsafe tar member",
+                id="interior_traversal",
+            ),
+            pytest.param(
+                [("hardlink", "foo/1.0/bin/x", "../../../../../etc/passwd")],
+                "unsafe tar member",
+                id="escaping_hardlink",
+            ),
+            pytest.param(
+                [("hardlink", "foo/1.0/bin/x", "/etc/passwd")],
+                "unsafe tar member",
+                id="absolute_hardlink",
+            ),
+            pytest.param(
+                [("fifo", "foo/1.0/bin/pipe")], "unsafe tar member", id="special_file"
             ),
             pytest.param(
                 [
@@ -170,21 +173,11 @@ class TestMemberSafety:
                 "one version dir",
                 id="no_version_dir",
             ),
-            # brew creates absolute symlinks in kegs (some get relocated)
+            # Its target is a real directory, so only the link itself is wrong
             pytest.param(
-                [("link", "foo/1.0/bin/x", "/usr/local/opt/foo/bin/x")],
-                None,
-                id="absolute_symlink_allowed",
-            ),
-            pytest.param(
-                [("link", "foo/1.0/share/foo", "../../../../share/foo")],
-                None,
-                id="escaping_relative_symlink_allowed",
-            ),
-            pytest.param(
-                [("hardlink", "foo/1.0/bin/x", "../../../../../etc/passwd")],
-                "unsafe",
-                id="escaping_hardlink",
+                [("link", "foo", "..")],
+                "single top-level keg",
+                id="symlink_top_level",
             ),
         ],
     )
@@ -194,28 +187,12 @@ class TestMemberSafety:
         """Test that unsafe paths and malformed keg layouts are rejected.
 
         These safety/layout cases use gzip for brevity (format independence is
-        covered by the happy-path tests parametrized over fmt). match=None means
-        the case is expected to succeed.
+        covered by the happy-path tests parametrized over fmt). A match of just
+        "unsafe" would always pass: errors name tmp_path, and so this test.
         """
         arc = _archive(tmp_path, gzip.compress, make_tar(entries))
-        if match is None:
+        with pytest.raises(ExtractionError, match=match):
             extract_bottle(arc, tmp_path / "stage")
-
-        else:
-            with pytest.raises(ExtractionError, match=match):
-                extract_bottle(arc, tmp_path / "stage")
-
-    def test_interior_traversal_rejected(self, tmp_path) -> None:
-        """Test that interior traversal is rejected (defensive, no bottle contains one)."""
-        raw = make_tar([("file", "foo/1.0/bin/../lib/x", b"ok", 0o644)])
-        with pytest.raises(ExtractionError, match="unsafe"):
-            extract_bottle(_archive(tmp_path, gzip.compress, raw), tmp_path / "stage")
-
-    def test_special_file_rejected(self, tmp_path) -> None:
-        """Test that special files (fifo, device node) are rejected."""
-        raw = make_tar([("fifo", "foo/1.0/bin/pipe")])
-        with pytest.raises(ExtractionError, match="unsafe"):
-            extract_bottle(_archive(tmp_path, gzip.compress, raw), tmp_path / "stage")
 
     def test_absolute_member_name_lands_inside_staging(self, tmp_path) -> None:
         """Test that a leading '/' member name lands inside the staging directory."""
@@ -241,12 +218,6 @@ class TestMemberSafety:
         keg = extract_bottle(_archive(tmp_path, gzip.compress, raw), stage)
         assert keg == stage / "foo" / "1.0"
         assert (keg / "bin" / "x").read_bytes() == b"ok"
-
-    def test_locate_keg_rejects_symlink_top_level(self, tmp_path) -> None:
-        """Test that a symlink top-level entry is rejected."""
-        raw = make_tar([("link", "foo", str(tmp_path))])
-        with pytest.raises(ExtractionError, match="single top-level keg"):
-            extract_bottle(_archive(tmp_path, gzip.compress, raw), tmp_path / "stage")
 
 
 class TestSymlinkTraversal:
