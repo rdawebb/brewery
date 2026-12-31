@@ -20,28 +20,6 @@ from brewery.cli.context import app
 
 
 @pytest.fixture
-def mock_env(brew, monkeypatch):
-    """Override the base mock_env with the same layout the integration tests use.
-
-    Args:
-        brew: The fresh Brew layout fixture.
-        monkeypatch: The pytest monkeypatch fixture.
-
-    Returns:
-        The mock environment.
-    """
-    from brewery.core import config
-
-    brew.formula("yazi", "26.5.6", link_opt=False)
-    brew.formula("act", "0.2.88", link_opt=False)
-    brew.cask("iina", ["1.4.1,160"])
-
-    monkeypatch.setattr(config, "_env_cache", brew.env)
-
-    return brew.env
-
-
-@pytest.fixture
 def cli(monkeypatch, repo) -> CliRunner:
     """A CliRunner with every command's `_repository` yielding the fixture repo.
 

@@ -219,34 +219,32 @@ def staged_keg(tmp_path) -> Path:
 
 
 @pytest.fixture
-def mock_env(tmp_path, monkeypatch) -> BreweryENV:
-    """A hermetic BreweryENV backed by tmp_path with no real filesystem layout.
+def mock_env(brew, monkeypatch) -> BreweryENV:
+    """A hermetic BreweryENV over a fixed yazi/act/iina layout.
 
-    Patches the module-level `_env_cache` singleton so any code path that
-    calls `get_brewery_env()` without an explicit `env=` argument gets this
-    instance.  Integration tests override this fixture in their own conftest to
-    add a pre-populated keg layout.
+    Patches the module-level `_env_cache` singleton, so any code path calling
+    `get_brewery_env()` without an explicit `env=` gets this instance. The unit
+    tests override it with an empty prefix.
+
+    link_opt=False keeps the layout to bare kegs (no opt symlinks, no receipts,
+    no link/pin bookkeeping), matching what the cache/repo tests expect.
+
+    Args:
+        brew: The fresh Brew layout fixture.
+        monkeypatch: The pytest monkeypatch fixture.
 
     Returns:
-        A BreweryENV instance.
+        The mock environment.
     """
     from brewery.core import config
-    from brewery.core.config import BreweryENV
 
-    prefix = tmp_path / "homebrew"
-    cache = tmp_path / "cache"
-    env = BreweryENV(
-        prefix=prefix,
-        cellar=prefix / "Cellar",
-        caskroom=prefix / "Caskroom",
-        repository=prefix / "Library" / "Homebrew",
-        api_path=cache / "api" / "formula.jws.json",
-        bottle_cache=cache,
-        cache=tmp_path / "brewery_cache",
-    )
-    monkeypatch.setattr(config, "_env_cache", env)
+    brew.formula("yazi", "26.5.6", link_opt=False)
+    brew.formula("act", "0.2.88", link_opt=False)
+    brew.cask("iina", ["1.4.1,160"])
 
-    return env
+    monkeypatch.setattr(config, "_env_cache", brew.env)
+
+    return brew.env
 
 
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures"

@@ -7,11 +7,40 @@ from pathlib import Path
 
 import pytest
 
+from brewery.core import config
+from brewery.core.config import BreweryENV
 from brewery.core.host import Platform
 from brewery.providers.relocator import keg as keg_mod
 from brewery.providers.relocator import macho as macho_mod
 from brewery.providers.relocator import substitutions as subs_mod
 from brewery.providers.relocator import tools as tools_mod
+
+
+@pytest.fixture
+def mock_env(tmp_path, monkeypatch) -> BreweryENV:
+    """Override the root mock_env with one whose prefix doesn't exist yet.
+
+    Args:
+        tmp_path: The pytest tmp_path fixture.
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        The mock environment.
+    """
+    prefix = tmp_path / "homebrew"
+    cache = tmp_path / "cache"
+    env = BreweryENV(
+        prefix=prefix,
+        cellar=prefix / "Cellar",
+        caskroom=prefix / "Caskroom",
+        repository=prefix / "Library" / "Homebrew",
+        api_path=cache / "api" / "formula.jws.json",
+        bottle_cache=cache,
+        cache=tmp_path / "brewery_cache",
+    )
+    monkeypatch.setattr(config, "_env_cache", env)
+
+    return env
 
 
 @pytest.fixture
