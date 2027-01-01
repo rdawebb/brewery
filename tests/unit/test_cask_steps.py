@@ -282,14 +282,10 @@ def test_set_ownership_falls_back_to_sudo_and_names_app_management(
     )
 
 
-def test_set_ownership_sudo_success_is_enough(ctx, monkeypatch) -> None:
+def test_set_ownership_sudo_success_is_enough(ctx, monkeypatch, sudo_calls) -> None:
     """Test that a plain `chown` failing and sudo succeeding raises nothing."""
     (ctx.roots["staged_path"] / "Foo.app").mkdir()
-    calls = []
     monkeypatch.setattr(files.subprocess, "run", lambda cmd, **_: _done(returncode=1))
-    monkeypatch.setattr(
-        files, "run_sudo", lambda *cmd, check=True: calls.append(cmd) or _done()
-    )
     step = {
         "type": "set_ownership",
         "paths": [{"base": "staged_path", "path": "Foo.app"}],
@@ -297,7 +293,7 @@ def test_set_ownership_sudo_success_is_enough(ctx, monkeypatch) -> None:
 
     run_steps([step], ctx)
 
-    assert len(calls) == 1
+    assert len(sudo_calls) == 1
 
 
 def test_terminate_process_stops_once_it_succeeds(ctx, monkeypatch) -> None:
@@ -402,13 +398,9 @@ def test_delete_keychain_certificate_filters_by_hash(
 
 
 def test_delete_keychain_certificate_without_its_file_deletes_nothing(
-    ctx, monkeypatch
+    ctx, sudo_calls
 ) -> None:
     """Test that a missing `matching_certificate` file isn't read as "all so named"."""
-    calls = []
-    monkeypatch.setattr(
-        runner, "run_sudo", lambda *cmd, check=True: calls.append(cmd) or _done()
-    )
     step = {
         "type": "delete_keychain_certificate",
         "name": "Foo CA",
@@ -417,7 +409,7 @@ def test_delete_keychain_certificate_without_its_file_deletes_nothing(
 
     run_steps([step], ctx)
 
-    assert calls == []
+    assert sudo_calls == []
 
 
 @pytest.mark.parametrize(

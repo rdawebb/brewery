@@ -112,7 +112,7 @@ _RUN = subprocess.run  # The real one, for test sudo commands run as the user
 
 
 @pytest.fixture
-def sudo_calls(monkeypatch) -> list[tuple[str, ...]]:
+def sudo_runs_xargs(monkeypatch) -> list[tuple[str, ...]]:
     """Record each sudo command, running the `xargs` ones as the user.
 
     Args:
@@ -150,17 +150,17 @@ class TestRemove:
 
         return app
 
-    def test_sudo_finishes_what_the_user_cant(self, denied, sudo_calls) -> None:
+    def test_sudo_finishes_what_the_user_cant(self, denied, sudo_runs_xargs) -> None:
         """Test that `sudo=True` clears the flags and hands it to `rm` as root."""
         directives.remove(denied, sudo=True)
 
-        assert sudo_calls == [
+        assert sudo_runs_xargs == [
             ("/usr/bin/chflags", "-R", "--", "000", str(denied)),
             ("/bin/rm", "-r", "-f", "--", str(denied)),
         ]
 
     @pytest.mark.skipif(sys.platform != "darwin", reason="chflags is macOS's")
-    def test_a_locked_file_is_unlocked_without_sudo(self, tmp_path, sudo_calls):
+    def test_a_locked_file_is_unlocked_without_sudo(self, tmp_path, sudo_runs_xargs):
         """Test that the user's own `uchg` flag is cleared, so sudo isn't needed."""
         app = tmp_path / "Foo.app"
         (app / "Contents").mkdir(parents=True)
@@ -170,21 +170,21 @@ class TestRemove:
         directives.remove(app, sudo=True)
 
         assert not app.exists()
-        assert sudo_calls == []
+        assert sudo_runs_xargs == []
 
-    def test_without_sudo_a_denial_is_raised(self, denied, sudo_calls) -> None:
+    def test_without_sudo_a_denial_is_raised(self, denied, sudo_runs_xargs) -> None:
         """Test that a denied removal raises, and sudo isn't run, by default."""
         with pytest.raises(PermissionError):
             directives.remove(denied)
 
-        assert sudo_calls == []
+        assert sudo_runs_xargs == []
 
 
 class TestPkgutil:
     """Tests for removing an installed package's files, as brew's `Cask::Pkg` does."""
 
     def test_removes_files_and_emptied_dirs_then_forgets(
-        self, tmp_path, monkeypatch, sudo_calls
+        self, tmp_path, monkeypatch, sudo_runs_xargs
     ) -> None:
         """Test that only the BOM's files go, with dirs they leave empty, then forget."""
         root = tmp_path / "root"
@@ -228,11 +228,15 @@ class TestPkgutil:
 
         assert sorted(p.name for p in root.rglob("*")) == ["mine", "shared"]
         assert (tmp_path / "escape").exists()
-        assert sudo_calls[-1] == ("/usr/sbin/pkgutil", "--forget", "org.example.foo")
+        assert sudo_runs_xargs[-1] == (
+            "/usr/sbin/pkgutil",
+            "--forget",
+            "org.example.foo",
+        )
 
     @pytest.mark.parametrize(("stderr", "warned"), [("", False), ("Error: bad", True)])
     def test_failed_listing_warns(
-        self, monkeypatch, caplog, sudo_calls, stderr: str, warned: bool
+        self, monkeypatch, caplog, sudo_runs_xargs, stderr: str, warned: bool
     ) -> None:
         """Test that a listing error warns, but a bare exit 1 is just no match."""
         import logging
@@ -247,9 +251,9 @@ class TestPkgutil:
             directives._pkgutil(["["])
 
         assert any("Error: bad" in r.getMessage() for r in caplog.records) is warned
-        assert sudo_calls == []
+        assert sudo_runs_xargs == []
 
-    def test_unreadable_package_needs_brew(self, monkeypatch, sudo_calls) -> None:
+    def test_unreadable_package_needs_brew(self, monkeypatch, sudo_runs_xargs) -> None:
         """Test that a package pkgutil can't export raises before removing anything."""
         monkeypatch.setattr(
             directives.subprocess,
@@ -260,7 +264,7 @@ class TestPkgutil:
         with pytest.raises(CellarError, match="org.example.foo"):
             directives._remove_pkg("org.example.foo")
 
-        assert sudo_calls == []
+        assert sudo_runs_xargs == []
 
 
 @pytest.mark.parametrize(
@@ -298,7 +302,7 @@ def test_kext_unloads_if_loaded_then_removes_its_bundles(
 
 
 def test_delete_retries_what_the_user_cant_with_sudo(
-    home, monkeypatch, sudo_calls
+    home, monkeypatch, sudo_runs_xargs
 ) -> None:
     """Test that permission failures are removed in one sudo call, as brew would."""
     for name in ("mine", "roots", "also"):
@@ -316,7 +320,9 @@ def test_delete_retries_what_the_user_cant_with_sudo(
     assert not (home / "mine").exists()
     assert not (home / "roots").exists()
     assert not (home / "also").exists()
-    assert sudo_calls == [("/usr/bin/xargs", "-0", "--", "/bin/rm", "-r", "-f", "--")]
+    assert sudo_runs_xargs == [
+        ("/usr/bin/xargs", "-0", "--", "/bin/rm", "-r", "-f", "--")
+    ]
 
 
 class TestLaunchctl:

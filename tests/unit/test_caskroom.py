@@ -51,11 +51,9 @@ def test_signer_reads_the_requirement_without_verifying(monkeypatch) -> None:
     assert calls == [["codesign", "-d", "-r-", "--", "/Applications/Foo.app"]]
 
 
-def test_relocate_moves_through_sudo_into_a_locked_dir(tmp_path, monkeypatch) -> None:
+def test_relocate_moves_through_sudo_into_a_locked_dir(tmp_path, sudo_calls) -> None:
     """Test that a move into a dir the user can't write, like `/Library/Keyboard
     Layouts`, goes through `sudo mv`, and a move into a writable one doesn't."""
-    calls: list[tuple[str, ...]] = []
-    monkeypatch.setattr(caskroom, "run_sudo", lambda *a, **_: calls.append(a))
     source = tmp_path / "Foo.bundle"
     source.mkdir()
     locked = tmp_path / "locked"
@@ -64,7 +62,7 @@ def test_relocate_moves_through_sudo_into_a_locked_dir(tmp_path, monkeypatch) ->
     caskroom._relocate(source, locked / "Foo.bundle")
     caskroom._relocate(source, tmp_path / "Bar.bundle")
 
-    assert calls == [("/bin/mv", "--", str(source), str(locked / "Foo.bundle"))]
+    assert sudo_calls == [("/bin/mv", "--", str(source), str(locked / "Foo.bundle"))]
     assert (tmp_path / "Bar.bundle").is_dir()
 
 

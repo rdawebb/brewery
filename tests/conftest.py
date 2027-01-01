@@ -114,6 +114,32 @@ def sudo_validations(monkeypatch) -> list[None]:
     return calls
 
 
+@pytest.fixture
+def sudo_calls(monkeypatch) -> list[tuple[str, ...]]:
+    """Record each command the cask code runs as root, and have it succeed.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        The commands, in order.
+    """
+    from brewery.providers import cask_directives, caskroom
+    from brewery.providers.steps import files, runner
+
+    calls: list[tuple[str, ...]] = []
+
+    def run_sudo(*args: str, **_: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    # Each holds its own reference
+    for mod in (caskroom, cask_directives, files, runner):
+        monkeypatch.setattr(mod, "run_sudo", run_sudo)
+
+    return calls
+
+
 @pytest.fixture(autouse=True)
 def host_calls(monkeypatch) -> list[list[str]]:
     """Keep tests off the host's own settings and the live bottle index.

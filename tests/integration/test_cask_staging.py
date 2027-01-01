@@ -720,7 +720,7 @@ class TestInstallArtifacts:
         assert not (savers / "Foo.saver").exists()
 
     def test_keyboard_layout_clears_the_layout_cache_both_ways(
-        self, brew, tmp_path, monkeypatch, blank
+        self, brew, tmp_path, monkeypatch, blank, sudo_calls
     ) -> None:
         """Test that installing and removing a layout delete each cache brew's glob names."""
         caches = tmp_path / "Caches"
@@ -729,8 +729,6 @@ class TestInstallArtifacts:
             (caches / name).write_text("")
         (caches / "com.apple.other").write_text("")
         monkeypatch.setattr(caskroom, "_LAYOUT_CACHES", caches)
-        calls: list[tuple[str, ...]] = []
-        monkeypatch.setattr(caskroom, "run_sudo", lambda *a, **_: calls.append(a))
         layouts = tmp_path / "Keyboard Layouts"
         opts = read_cask_opts(f"'--keyboard_layoutdir={layouts}'")
         row = _row([{"keyboard_layout": ["Foo.bundle"]}])
@@ -746,12 +744,12 @@ class TestInstallArtifacts:
         install_artifacts(row, staged, brew.env, dirs=opts.dirs)
 
         assert (layouts / "Foo.bundle" / "x").is_file()
-        assert calls == [rm]
+        assert sudo_calls == [rm]
 
         uninstall_cask("foo", brew.env)
 
         assert not (layouts / "Foo.bundle").exists()
-        assert calls == [rm, rm]
+        assert sudo_calls == [rm, rm]
 
     def test_uninstall_runs_steps_around_the_removal(self, brew, dirs, blank) -> None:
         """Test brew's uninstall order, and that only `uninstall: true` links go."""
@@ -892,15 +890,13 @@ class TestUpgradeCask:
         assert (brew.caskroom / "foo" / "1.0" / "envs" / "py").is_dir()
 
     def test_failed_pkg_upgrade_reinstalls_the_old_pkg(
-        self, brew, tmp_path, monkeypatch, unstageable
+        self, brew, tmp_path, monkeypatch, unstageable, sudo_calls
     ) -> None:
         """Test that a rollback reinstalls the old pkg its `pkgutil` removed.
 
         brew's receipt has no `pkg` stanza, so the one staged pkg is used, with
         the new version's choices.
         """
-        calls: list[tuple[str, ...]] = []
-        monkeypatch.setattr(caskroom, "run_sudo", lambda *a, **_: calls.append(a))
         monkeypatch.setattr(
             cask_directives,
             "_run",
@@ -918,7 +914,7 @@ class TestUpgradeCask:
         receipt.write_bytes(
             msgspec.json.encode({**data, "uninstall_artifacts": [pkgutil]})
         )
-        calls.clear()
+        sudo_calls.clear()
 
         choices = {"pkg": ["Foo-2.0.pkg", {"choices": [{"choiceIdentifier": "x"}]}]}
         new = _row([choices, pkgutil], version="2.0", url="https://e.org/Foo-2.0.pkg")
@@ -926,10 +922,10 @@ class TestUpgradeCask:
         with pytest.raises(ExtractionError):
             upgrade_cask(new, unstageable, brew.env)
 
-        assert [c[:3] for c in calls] == [
+        assert [c[:3] for c in sudo_calls] == [
             ("/usr/sbin/installer", "-pkg", str(staged / "Foo-1.0.pkg"))
         ]
-        assert "-applyChoiceChangesXML" in calls[0]
+        assert "-applyChoiceChangesXML" in sudo_calls[0]
         kept = cask_receipt(brew.caskroom, "foo")["uninstall_artifacts"]
         assert kept == [pkgutil]
 
