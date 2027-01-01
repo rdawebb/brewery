@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -175,7 +174,7 @@ async def test_is_satisfied_true_when_installed_with_receipt(
     """Test that is_satisfied returns True when the keg has a valid receipt."""
     keg = tmp_path / "wget" / "1.21.4"
     keg.mkdir(parents=True)
-    (keg / "INSTALL_RECEIPT.json").write_text(json.dumps({}))
+    (keg / "INSTALL_RECEIPT.json").write_text("{}")
 
     adapter, _, cache_mgr = _adapter(installed={"wget": str(keg)})
     assert adapter.is_satisfied("wget") is True

@@ -9,11 +9,13 @@ import sys
 
 import msgspec
 import pytest
+from _layout import cask_receipt
 from _mocks import _NullSink, _RecordingProgress, bottle_tab
 from _repo_helpers import _provider_calls, tgz_app
 from _rows import cask_dict, formula_dict
 
 import brewery.providers.cask_directives as directives
+from brewery.core.catalog.parser import _json_text
 from brewery.core.locks import cask_lock
 from brewery.core.models import PackageKind
 from brewery.core.repo import Repository
@@ -361,20 +363,15 @@ class TestUpgradeCasks:
     """Tests for upgrading casks natively, from a native install."""
 
     @pytest.fixture
-    def foo(self, repo, mock_env, tmp_path, monkeypatch):
+    def foo(self, write_cask):
         """Write `foo` to the catalog: an app and a binary in it, into a temp appdir.
 
         Args:
-            repo: The repository fixture.
-            mock_env: The mock environment fixture.
-            tmp_path: The pytest tmp_path fixture.
-            monkeypatch: The pytest monkeypatch fixture.
+            write_cask: The catalog cask writer fixture.
 
         Returns:
             A callable taking the version, its download's sha256 and extra stanzas.
         """
-        monkeypatch.setenv("HOMEBREW_CASK_OPTS", f"--appdir={tmp_path / 'apps'}")
-        monkeypatch.setattr(directives, "_running_apps", list)  # Nothing to quit
 
         def write(version: str, sha: str, *stanzas: dict) -> None:
             artifacts = [
@@ -382,17 +379,7 @@ class TestUpgradeCasks:
                 {"binary": ["$APPDIR/Foo.app/Contents/MacOS/foo"]},
                 *stanzas,
             ]
-            repo.catalog.write_casks(
-                [
-                    cask_dict(
-                        "foo",
-                        version=version,
-                        url="https://example.org/foo.tar.gz",
-                        sha256=sha,
-                        artifacts=msgspec.json.encode(artifacts),
-                    )
-                ]
-            )
+            write_cask("foo", version=version, sha=sha, artifacts=artifacts)
 
         return write
 
@@ -404,10 +391,7 @@ class TestUpgradeCasks:
     @staticmethod
     def _version(env) -> str:
         """The version foo's receipt records."""
-        receipt = env.caskroom / "foo" / ".metadata" / "INSTALL_RECEIPT.json"
-        data = msgspec.json.decode(receipt.read_bytes())
-
-        return data["source"]["version"]
+        return cask_receipt(env.caskroom, "foo")["source"]["version"]
 
     async def test_native_upgrade(
         self, repo, mock_brew, mock_env, foo, tmp_path, monkeypatch
@@ -451,8 +435,8 @@ class TestUpgradeCasks:
                     "foo",
                     version="2.0",
                     url="https://example.org/foo.tar.gz",
-                    depends_on=msgspec.json.encode({"macos": {">=": ["99"]}}),
-                    artifacts=msgspec.json.encode([{"app": ["Foo.app"]}]),
+                    depends_on=_json_text({"macos": {">=": ["99"]}}),
+                    artifacts=_json_text([{"app": ["Foo.app"]}]),
                 )
             ]
         )

@@ -6,7 +6,6 @@ import asyncio
 import fcntl
 import hashlib
 import io
-import json
 import os
 import sys
 import threading
@@ -14,12 +13,13 @@ import zipfile
 
 import msgspec
 import pytest
+from _layout import cask_receipt
 from _mocks import _NullSink, _RecordingProgress, bottle_tab
 from _repo_helpers import _add_alias, _provider_calls, tgz_app
 from _rows import cask_dict, formula_dict
 
 import brewery.services.cask as cask_service
-from brewery.core.catalog.parser import load_repo_bottles
+from brewery.core.catalog.parser import _json_text, load_repo_bottles
 from brewery.core.errors import BrewTimeoutError, DownloadError
 from brewery.core.host import Platform
 from brewery.core.locks import lock_path
@@ -77,8 +77,6 @@ class TestInstall:
         Simulating brew creating the keg (plus a receipt) makes the package show
         up after invalidation, exercising the cache-invalidate-then-rescan path.
         """
-        import msgspec
-
         keg = mock_env.cellar / "ripgrep" / "14.1.0"
         keg.mkdir(parents=True)
         (keg / "INSTALL_RECEIPT.json").write_bytes(
@@ -399,27 +397,12 @@ class TestInstallCasks:
     """Tests for routing casks between the native installer and brew."""
 
     @pytest.fixture
-    def appdir(self, tmp_path, monkeypatch):
-        """Point brew's appdir away from /Applications, as HOMEBREW_CASK_OPTS can.
-
-        Args:
-            tmp_path: The pytest tmp_path fixture.
-            monkeypatch: The pytest monkeypatch fixture.
-
-        Returns:
-            The temporary appdir.
-        """
-        monkeypatch.setenv("HOMEBREW_CASK_OPTS", f"--appdir={tmp_path / 'apps'}")
-        return tmp_path / "apps"
-
-    @pytest.fixture
-    def casks(self, repo, mock_env, appdir):
+    def casks(self, mock_env, write_cask):
         """Catalog casks over one cached tarball: `name` -> its depends_on and artifacts.
 
         Args:
-            repo: The repository fixture.
             mock_env: The mock environment fixture.
-            appdir: The temporary appdir fixture.
+            write_cask: The catalog cask writer fixture.
 
         Returns:
             A callable writing `{token: (depends_on, artifacts)}` to the catalog.
@@ -427,28 +410,10 @@ class TestInstallCasks:
         sha = tgz_app(mock_env.bottle_cache)
 
         def write(spec: dict) -> None:
-            repo.catalog.write_casks(
-                [
-                    cask_dict(
-                        token,
-                        version="1.0",
-                        url=f"https://example.org/{token}.tar.gz",
-                        sha256=sha,
-                        depends_on=json.dumps(deps) if deps else None,
-                        artifacts=json.dumps(artifacts),
-                    )
-                    for token, (deps, artifacts) in spec.items()
-                ]
-            )
+            for token, (deps, artifacts) in spec.items():
+                write_cask(token, sha=sha, artifacts=artifacts, depends_on=deps)
 
         return write
-
-    @staticmethod
-    def _receipt(env, token) -> dict:
-        """Read a cask's install receipt."""
-        return json.loads(
-            (env.caskroom / token / ".metadata" / "INSTALL_RECEIPT.json").read_text()
-        )
 
     async def test_native_cask_skips_brew(
         self, repo, mock_brew, mock_env, casks, appdir
@@ -463,11 +428,11 @@ class TestInstallCasks:
         assert ([p.name for p in installed], failures) == (["foo"], [])
         assert _provider_calls(mock_brew, "install") == []
         assert (appdir / "Foo.app" / "Contents" / "MacOS" / "foo").is_file()
-        config = json.loads(
-            (mock_env.caskroom / "foo" / ".metadata" / "config.json").read_text()
+        config = msgspec.json.decode(
+            (mock_env.caskroom / "foo" / ".metadata" / "config.json").read_bytes()
         )
         assert config["env"] == {"appdir": str(appdir)}
-        assert self._receipt(mock_env, "foo")["installed_on_request"] is True
+        assert cask_receipt(mock_env.caskroom, "foo")["installed_on_request"] is True
 
     async def test_manual_installer_is_noted(
         self, repo, mock_brew, mock_env, casks
@@ -654,8 +619,8 @@ class TestInstallCasks:
             version="1.0",
             url=url,
             sha256=repo.catalog.get_cask("foo").sha256,
-            container=json.dumps({"type": "naked"}),
-            artifacts=json.dumps([{"binary": [name, {"target": "foo"}]}]),
+            container=_json_text({"type": "naked"}),
+            artifacts=_json_text([{"binary": [name, {"target": "foo"}]}]),
         )
         repo.catalog.write_casks([row])
 
@@ -681,8 +646,8 @@ class TestInstallCasks:
             version="1.0",
             url="https://example.org/download-version?v=1.0",
             sha256=sha,
-            container=json.dumps({"type": "zip"}),
-            artifacts=json.dumps([{"app": ["Foo.app"]}]),
+            container=_json_text({"type": "zip"}),
+            artifacts=_json_text([{"app": ["Foo.app"]}]),
         )
         repo.catalog.write_casks([row])
 
@@ -710,8 +675,8 @@ class TestInstallCasks:
                     version="latest",
                     sha256="no_check",
                     url="https://github.com/google/fonts.git",
-                    url_specs=json.dumps({"branch": "main", "only_path": "ofl/foo"}),
-                    artifacts=json.dumps(
+                    url_specs=_json_text({"branch": "main", "only_path": "ofl/foo"}),
+                    artifacts=_json_text(
                         [
                             {"font": ["Foo-Regular.ttf"]},
                             {"font": ["Foo[wght].ttf"]},
@@ -730,7 +695,7 @@ class TestInstallCasks:
         staged = token_dir / "latest" / "ofl" / "foo" / "Foo-Regular.ttf"
         assert staged.resolve() == (fontdir / "Foo-Regular.ttf").resolve()
         (caskfile,) = (token_dir / ".metadata").glob("latest/*/Casks/font-foo.json")
-        assert json.loads(caskfile.read_text()) == {
+        assert msgspec.json.decode(caskfile.read_bytes()) == {
             "url_specs": {"only_path": "ofl/foo"}
         }
         assert not (token_dir / ".metadata" / "LATEST_DOWNLOAD_SHA256").exists()
@@ -916,7 +881,7 @@ class TestInstallCasks:
                 cask_dict(
                     "foo",
                     url="https://example.org/foo.tar.gz",
-                    artifacts=msgspec.json.encode([{"pkg": ["Foo.pkg"]}]),
+                    artifacts=_json_text([{"pkg": ["Foo.pkg"]}]),
                     disabled=1,
                     status_reason="requires a login to download",
                 )
@@ -953,8 +918,10 @@ class TestInstallCasks:
         assert [p.name for p in installed] == ["baz"]
         assert _provider_calls(mock_brew, "install") == []
         assert (appdir / "Baz.app").is_dir()
-        assert self._receipt(mock_env, "foo")["installed_as_dependency"] is True
-        assert self._receipt(mock_env, "baz")["installed_as_dependency"] is False
+        assert cask_receipt(mock_env.caskroom, "foo")["installed_as_dependency"] is True
+        assert (
+            cask_receipt(mock_env.caskroom, "baz")["installed_as_dependency"] is False
+        )
 
     async def test_brew_only_dependency_sends_the_dependent_to_brew(
         self, repo, mock_brew, casks
@@ -987,8 +954,8 @@ class TestInstallCasks:
                     version="1.0",
                     url="https://example.org/foo-en.tar.gz",
                     sha256="0" * 64,  # Not cached: fetching it would hand foo to brew
-                    artifacts=json.dumps([{"app": ["Foo.app"]}]),
-                    language_variations=json.dumps(
+                    artifacts=_json_text([{"app": ["Foo.app"]}]),
+                    language_variations=_json_text(
                         [
                             {"languages": ["en"], "default": True, "value": "en"},
                             {
@@ -1013,8 +980,8 @@ class TestInstallCasks:
         assert _provider_calls(mock_brew, "install") == []
         assert (appdir / "Foo DE.app").is_dir()
         assert (mock_env.caskroom / "foo" / "1.0-de").is_dir()
-        config = json.loads(
-            (mock_env.caskroom / "foo" / ".metadata" / "config.json").read_text()
+        config = msgspec.json.decode(
+            (mock_env.caskroom / "foo" / ".metadata" / "config.json").read_bytes()
         )
         assert config["env"]["languages"] == ["de"]
 

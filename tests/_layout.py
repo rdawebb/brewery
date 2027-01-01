@@ -268,3 +268,18 @@ def full_receipt(**overrides) -> dict:
     receipt.update(overrides)
 
     return receipt
+
+
+def cask_receipt(caskroom: Path, token: str) -> dict:
+    """Read an installed cask's INSTALL_RECEIPT.json.
+
+    Args:
+        caskroom: The Caskroom directory.
+        token: The cask's token.
+
+    Returns:
+        The decoded receipt.
+    """
+    receipt = caskroom / token / ".metadata" / "INSTALL_RECEIPT.json"
+
+    return msgspec.json.decode(receipt.read_bytes())

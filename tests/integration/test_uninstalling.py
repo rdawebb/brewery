@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from types import SimpleNamespace
 
 import pytest
 from _repo_helpers import _add_alias, _install_formula, _provider_calls, tgz_app
-from _rows import cask_dict
 
 import brewery.providers.cask_directives as directives
 from brewery.core.errors import CellarError
@@ -213,20 +211,18 @@ class TestUninstallCasks:
     """Tests for uninstalling casks natively, round-tripping a native install."""
 
     @pytest.fixture
-    def install(self, repo, mock_env, tmp_path, monkeypatch):
+    def install(self, repo, mock_env, write_cask, appdir):
         """Install `foo` natively with the given extra stanzas, into a temp appdir.
 
         Args:
             repo: The repository fixture.
             mock_env: The mock environment fixture.
-            tmp_path: The pytest tmp_path fixture.
-            monkeypatch: The pytest monkeypatch fixture.
+            write_cask: The catalog cask writer fixture.
+            appdir: The temporary appdir fixture.
 
         Returns:
             An async callable taking the extra artifact stanzas.
         """
-        monkeypatch.setenv("HOMEBREW_CASK_OPTS", f"--appdir={tmp_path / 'apps'}")
-        monkeypatch.setattr(directives, "_running_apps", list)  # Nothing to quit
         sha = tgz_app(mock_env.bottle_cache)
 
         async def run(*stanzas: dict) -> None:
@@ -235,19 +231,9 @@ class TestUninstallCasks:
                 {"binary": ["$APPDIR/Foo.app/Contents/MacOS/foo"]},
                 *stanzas,
             ]
-            repo.catalog.write_casks(
-                [
-                    cask_dict(
-                        "foo",
-                        version="1.0",
-                        url="https://example.org/foo.tar.gz",
-                        sha256=sha,
-                        artifacts=json.dumps(artifacts),
-                    )
-                ]
-            )
+            write_cask("foo", sha=sha, artifacts=artifacts)
             await install_packages(repo, ["foo"], kind=PackageKind.CASK)
-            assert (tmp_path / "apps" / "Foo.app").is_dir()
+            assert (appdir / "Foo.app").is_dir()
 
         return run
 

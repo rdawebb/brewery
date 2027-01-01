@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import getpass
 import gzip
-import json
 import os
 import plistlib
 import shutil
@@ -26,7 +25,9 @@ import sys
 import zipfile
 from pathlib import Path
 
+import msgspec
 import pytest
+from _layout import cask_receipt
 from _rows import cask_row
 from _tar import make_tar
 
@@ -155,9 +156,9 @@ class TestStage:
         metadata = brew.caskroom / "foo" / ".metadata"
 
         (caskfile,) = metadata.glob("1.0/*/Casks/foo.json")
-        assert json.loads(caskfile.read_text()) == {}
+        assert msgspec.json.decode(caskfile.read_bytes()) == {}
 
-        receipt = json.loads((metadata / "INSTALL_RECEIPT.json").read_text())
+        receipt = cask_receipt(brew.caskroom, "foo")
         assert receipt["source"]["version"] == "1.0"
         assert receipt["uninstall_artifacts"] == [
             {"uninstall": [{"quit": "org.example.foo"}]},
@@ -486,7 +487,9 @@ class TestInstallArtifacts:
         )
         assert alt.stdout.strip() == '("Foo.app")'
 
-        config = json.loads((staged.parent / ".metadata" / "config.json").read_text())
+        config = msgspec.json.decode(
+            (staged.parent / ".metadata" / "config.json").read_bytes()
+        )
         assert config["default"]["appdir"] == "/Applications"
         assert config["env"]["appdir"] == str(dirs["appdir"])
 
@@ -698,7 +701,9 @@ class TestInstallArtifacts:
 
         assert (panes / "Foo.prefPane" / "x").is_file()
         assert (savers / "Foo.saver" / "x").is_file()
-        config = json.loads((staged.parent / ".metadata" / "config.json").read_text())
+        config = msgspec.json.decode(
+            (staged.parent / ".metadata" / "config.json").read_bytes()
+        )
         assert config["env"]["screen_saverdir"] == str(savers)
 
         uninstall_cask("foo", brew.env)
@@ -970,8 +975,10 @@ class TestUpgradeCask:
         install_artifacts(old, staged, brew.env)
 
         receipt = brew.caskroom / "foo" / ".metadata" / "INSTALL_RECEIPT.json"
-        data = json.loads(receipt.read_text())
-        receipt.write_text(json.dumps({**data, "uninstall_artifacts": [pkgutil]}))
+        data = cask_receipt(brew.caskroom, "foo")
+        receipt.write_bytes(
+            msgspec.json.encode({**data, "uninstall_artifacts": [pkgutil]})
+        )
         calls.clear()
 
         bad = tmp_path / "new"
@@ -991,7 +998,8 @@ class TestUpgradeCask:
             ("/usr/sbin/installer", "-pkg", str(staged / "Foo-1.0.pkg"))
         ]
         assert "-applyChoiceChangesXML" in calls[0]
-        assert json.loads(receipt.read_text())["uninstall_artifacts"] == [pkgutil]
+        kept = cask_receipt(brew.caskroom, "foo")["uninstall_artifacts"]
+        assert kept == [pkgutil]
 
 
 def _scripted(version: str):
@@ -1138,9 +1146,11 @@ class TestInstallerScripts:
         old = _scripted("1.0")
         install_artifacts(old, stage(old, scripts, brew.caskroom), brew.env)
         receipt = brew.caskroom / "foo" / ".metadata" / "INSTALL_RECEIPT.json"
-        data = json.loads(receipt.read_text())
+        data = cask_receipt(brew.caskroom, "foo")
         uninstall = [a for a in old.artifacts if "uninstall" in a]
-        receipt.write_text(json.dumps({**data, "uninstall_artifacts": uninstall}))
+        receipt.write_bytes(
+            msgspec.json.encode({**data, "uninstall_artifacts": uninstall})
+        )
 
         bad = tmp_path / "new"
         bad.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
