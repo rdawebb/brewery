@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from _locks import held_rack
-from _mocks import _NullSink, _RecordingProgress
+from _mocks import _NullSink, _RecordingProgress, bottle_tab
 
 import brewery.providers.orchestrator as orch_mod
 from brewery.core.errors import CellarError, DownloadError, LinkError, ManifestError
@@ -43,27 +43,6 @@ def runtime_setups(monkeypatch) -> list[Path]:
     monkeypatch.setattr(orch_mod, "set_up_linux_runtime", calls.append)
 
     return calls
-
-
-def _tab(name: str = "x") -> BottleTabInfo:
-    """Create a mock BottleTabInfo for testing.
-
-    Args:
-        name: The name of the formula (unused).
-
-    Returns:
-        The bottle tab information.
-    """
-    return BottleTabInfo(
-        homebrew_version="5.1",
-        changed_files=[],
-        source_modified_time=1,
-        compiler="clang",
-        runtime_dependencies=[],
-        built_on={"os": "Macintosh"},
-        path_exec_files=[],
-        installed_size=None,
-    )
 
 
 class MockFormula:
@@ -261,7 +240,7 @@ class MockTab:
         if name in self.fail:
             raise ManifestError("no tab")
 
-        return _tab(name)
+        return bottle_tab()
 
 
 class MockBrew:
@@ -1496,7 +1475,7 @@ class TestUpgradeSwap:
         fr = MockFormula("wget")
         fr.version = "2.0"
         fr.bottle_cellar = ":any_skip_relocation"  # Avoid the relocate path entirely
-        tab = _tab("wget")
+        tab = bottle_tab()
         o = Orchestrator(
             catalog=MockCatalogPort({}, {}),
             downloader=MockDownloader(),
@@ -1563,7 +1542,7 @@ class TestBottledConfig:
         )
 
         return prefix, o._native_install(
-            "pkg", fr, Path("bottle"), _tab("pkg"), True, [], []
+            "pkg", fr, Path("bottle"), bottle_tab(), True, [], []
         )
 
     async def test_config_is_copied_into_the_prefix(
@@ -1680,7 +1659,7 @@ class TestRackLock:
 
         with held_rack(prefix, "wget"):
             res = o._native_install(
-                "wget", MockFormula("wget"), Path("bottle"), _tab("wget"), True, [], []
+                "wget", MockFormula("wget"), Path("bottle"), bottle_tab(), True, [], []
             )
 
         assert res.stage == "lock"

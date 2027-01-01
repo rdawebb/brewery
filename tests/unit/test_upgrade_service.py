@@ -5,9 +5,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from _rows import cask_row, formula_row
+from _rows import cask_row, formula_package, formula_row
 
-from brewery.core.models import Dependency, Package, PackageKind, PackageStatus
+from brewery.core.models import Package, PackageKind, PackageStatus
 from brewery.services import upgrade
 from brewery.services.resolve import deprecated_notes
 from brewery.services.upgrade import (
@@ -19,43 +19,17 @@ from brewery.services.upgrade import (
 OUTDATED = PackageStatus.OUTDATED
 
 
-def _formula(
-    name: str,
-    status: PackageStatus = PackageStatus.NONE,
-    deps: tuple[str, ...] = (),
-    used_by: tuple[str, ...] = (),
-) -> Package:
-    """Helper: an installed formula with the given links.
-
-    Args:
-        name: The formula name.
-        status: Its status flags.
-        deps: Its (transitive) runtime deps.
-        used_by: Its installed dependents.
-
-    Returns:
-        The package.
-    """
-    return Package(
-        name=name,
-        kind=PackageKind.FORMULA,
-        status=status,
-        deps=[Dependency(name=d) for d in deps],
-        used_by=list(used_by),
-    )
-
-
 def test_outdated_deps_and_dependents_join_a_named_upgrade() -> None:
     """Test that a named upgrade pulls in the outdated formulae linked to it.
 
     rust's llvm is outdated, and so is llvm's own dep zstd, reached only through
     llvm; z3's dependent llvm is found from z3 alone; current links stay.
     """
-    rust = _formula("rust", OUTDATED, deps=("llvm", "z3", "pkgconf"))
-    z3 = _formula("z3", OUTDATED, used_by=("llvm", "rust"))
-    llvm = _formula("llvm", OUTDATED, deps=("z3", "zstd"), used_by=("rust",))
-    zstd = _formula("zstd", OUTDATED, used_by=("llvm",))
-    pkgconf = _formula("pkgconf", used_by=("rust",))
+    rust = formula_package("rust", OUTDATED, deps=("llvm", "z3", "pkgconf"))
+    z3 = formula_package("z3", OUTDATED, used_by=("llvm", "rust"))
+    llvm = formula_package("llvm", OUTDATED, deps=("z3", "zstd"), used_by=("rust",))
+    zstd = formula_package("zstd", OUTDATED, used_by=("llvm",))
+    pkgconf = formula_package("pkgconf", used_by=("rust",))
     installed = [rust, z3, llvm, zstd, pkgconf]
 
     targets, advisories = _with_outdated_links(installed, [rust])
@@ -72,12 +46,12 @@ def test_target_linked_to_a_pin_is_held_back() -> None:
     Pinned llvm depends on z3 and is a dep of rust, so both are held, with nothing
     of their groups upgraded; an unrelated target still goes ahead.
     """
-    rust = _formula("rust", OUTDATED, deps=("llvm", "z3"))
-    z3 = _formula("z3", OUTDATED, used_by=("llvm", "rust"))
-    llvm = _formula(
+    rust = formula_package("rust", OUTDATED, deps=("llvm", "z3"))
+    z3 = formula_package("z3", OUTDATED, used_by=("llvm", "rust"))
+    llvm = formula_package(
         "llvm", OUTDATED | PackageStatus.PINNED, deps=("z3",), used_by=("rust",)
     )
-    wget = _formula("wget", OUTDATED)
+    wget = formula_package("wget", OUTDATED)
     installed = [rust, z3, llvm, wget]
 
     targets, held = _with_outdated_links(installed, [z3, wget])
@@ -95,8 +69,8 @@ def test_a_disabled_formula_is_not_upgraded() -> None:
     old is disabled and needs z3, both outdated: naming old moves nothing and fails;
     naming z3, or upgrading everything, moves z3 alone, with an advisory for old.
     """
-    z3 = _formula("z3", OUTDATED, used_by=("old",))
-    old = _formula("old", OUTDATED, deps=("z3",))
+    z3 = formula_package("z3", OUTDATED, used_by=("old",))
+    old = formula_package("old", OUTDATED, deps=("z3",))
     repo = SimpleNamespace(
         catalog=SimpleNamespace(
             resolve_alias=lambda n: n,
@@ -119,7 +93,7 @@ def test_a_disabled_cask_is_not_upgraded() -> None:
     A formula of the same name isn't disabled, so it still upgrades.
     """
     cask = Package(name="app", kind=PackageKind.CASK, status=OUTDATED)
-    formula = _formula("app", OUTDATED)
+    formula = formula_package("app", OUTDATED)
     outdated = [cask]
     repo = SimpleNamespace(
         catalog=SimpleNamespace(
@@ -160,7 +134,7 @@ def test_deprecated_packages_are_warned_about() -> None:
             get_cask=lambda n: cask_row(n, deprecated=True, status_reason="is old"),
         )
     )
-    packages = [_formula(n) for n in (*rows, "unknown")]
+    packages = [formula_package(n) for n in (*rows, "unknown")]
     packages.append(Package(name="app", kind=PackageKind.CASK))
 
     full = (
@@ -179,6 +153,6 @@ def test_build_preview_selects_nothing_off_intel(
 ) -> None:
     """Test that a host that never builds skips the dependency walk."""
     monkeypatch.setattr(upgrade, "is_intel_mac", lambda _: False)
-    wget = _formula("wget", OUTDATED)
+    wget = formula_package("wget", OUTDATED)
 
     assert upgrade_builds(object(), [wget]) == {}  # ty: ignore[invalid-argument-type]

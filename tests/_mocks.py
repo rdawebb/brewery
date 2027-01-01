@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Self
 import httpx2
 
 from brewery.core.catalog import api
+from brewery.providers.manifest import BottleTabInfo
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -170,6 +171,24 @@ def patch_httpx2(monkeypatch) -> MockHTTPClient:
     monkeypatch.setattr(httpx2, "AsyncClient", _client)
 
     return client
+
+
+def bottle_tab() -> BottleTabInfo:
+    """A minimal bottle tab, for pours that don't depend on what's in it.
+
+    Returns:
+        The bottle tab information.
+    """
+    return BottleTabInfo(
+        homebrew_version="5.1",
+        changed_files=[],
+        source_modified_time=1,
+        compiler="clang",
+        runtime_dependencies=[],
+        built_on={"os": "Macintosh"},
+        path_exec_files=[],
+        installed_size=None,
+    )
 
 
 def ok(body: bytes, **headers: str) -> httpx2.Response:

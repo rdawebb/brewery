@@ -7,6 +7,7 @@ import os
 from io import StringIO
 
 import pytest
+from _cli import _pkg
 from rich.console import Console
 from rich.status import Status
 
@@ -20,20 +21,7 @@ from brewery.core.errors import (
     AlreadyInstalledWarning,
     TransientError,
 )
-from brewery.core.models import Package, PackageKind
-
-
-def _pkg(name: str, version: str = "1.0") -> Package:
-    """A minimal installed Package for the result renderers.
-
-    Args:
-        name: The package name.
-        version: The installed version.
-
-    Returns:
-        A Package the output helpers can format.
-    """
-    return Package(name=name, kind=PackageKind.FORMULA, versions=[version])
+from brewery.core.models import PackageKind
 
 
 @pytest.fixture

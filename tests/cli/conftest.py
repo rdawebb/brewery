@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from importlib import import_module
 
 import pytest
-from _seams import REPO_FREE_MODULES
+from _cli import REPO_FREE_MODULES
 from typer.testing import CliRunner
 
 import brewery.cli.commands as commands_pkg

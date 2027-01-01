@@ -3,30 +3,12 @@
 from __future__ import annotations
 
 import pytest
+from _cli import _pkg
 
 from brewery.cli.commands import cleanup as cleanup_mod
 from brewery.cli.commands import outdated as outdated_mod
 from brewery.core.errors import EXIT_USER_ERROR, PackageNotFoundError
-from brewery.core.models import Package, PackageKind
-
-
-def _pkg(name: str, version: str = "1.0", latest: str | None = None) -> Package:
-    """An installed Package for the renderers.
-
-    Args:
-        name: The package name.
-        version: The installed version.
-        latest: The upstream version, when the package is outdated.
-
-    Returns:
-        A Package.
-    """
-    return Package(
-        name=name,
-        kind=PackageKind.FORMULA,
-        versions=[version],
-        metadata={"latest_version": latest} if latest else {},
-    )
+from brewery.core.models import PackageKind
 
 
 @pytest.fixture

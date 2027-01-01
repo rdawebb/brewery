@@ -9,9 +9,9 @@ import sys
 
 import msgspec
 import pytest
-from _mocks import _NullSink, _RecordingProgress
+from _mocks import _NullSink, _RecordingProgress, bottle_tab
 from _repo_helpers import _provider_calls, tgz_app
-from _rows import cask_dict
+from _rows import cask_dict, formula_dict
 
 import brewery.providers.cask_directives as directives
 from brewery.core.locks import cask_lock
@@ -251,28 +251,14 @@ class TestUpgrade:
         # Catalog: wget 2.0 WITH bottle fields
         empty_catalog.write_formulae(
             [
-                {
-                    "name": "wget",
-                    "desc": None,
-                    "homepage": None,
-                    "tap": "homebrew/core",
-                    "version": "2.0",
-                    "revision": 0,
-                    "version_scheme": 0,
-                    "keg_only": 0,
-                    "has_service": 0,
-                    "post_install": 0,
-                    "post_install_steps": None,
-                    "bottle_url": "https://ghcr.io/v2/homebrew/core/wget/blobs/sha256:dead",
-                    "bottle_sha256": "d" * 64,
-                    "bottle_cellar": ":any_skip_relocation",
-                    "bottle_rebuild": 0,
-                    "deprecated": 1,
-                    "disabled": 0,
-                    "status_reason": None,
-                    "replacement": None,
-                    "disable_date": None,
-                }
+                formula_dict(
+                    "wget",
+                    version="2.0",
+                    bottle_url="https://ghcr.io/v2/homebrew/core/wget/blobs/sha256:dead",
+                    bottle_sha256="d" * 64,
+                    bottle_cellar=":any_skip_relocation",
+                    deprecated=1,
+                )
             ],
             [],
             [],
@@ -314,16 +300,7 @@ class TestUpgrade:
             Returns:
                 A BottleTabInfo object with mock data for the wget package.
             """
-            return BottleTabInfo(
-                homebrew_version="5.1",
-                changed_files=[],
-                source_modified_time=1,
-                compiler="clang",
-                runtime_dependencies=[],
-                built_on={"os": "Macintosh"},
-                path_exec_files=[],
-                installed_size=None,
-            )
+            return bottle_tab()
 
         monkeypatch.setattr(install_svc, "Downloader", MockDownloader)
         monkeypatch.setattr(install_svc, "fetch_bottle_tab", mock_tab)

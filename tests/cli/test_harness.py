@@ -6,7 +6,7 @@ import pkgutil
 from contextlib import contextmanager
 from importlib import import_module
 
-from _seams import REPO_FREE_MODULES
+from _cli import REPO_FREE_MODULES
 
 import brewery.cli.commands as commands_pkg
 

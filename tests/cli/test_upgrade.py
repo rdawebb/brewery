@@ -3,29 +3,10 @@
 from __future__ import annotations
 
 import pytest
+from _cli import _pkg
 
 from brewery.cli.commands import upgrade as upgrade_mod
 from brewery.core.errors import EXIT_USER_ERROR, PinnedPackageWarning
-from brewery.core.models import Package, PackageKind
-
-
-def _pkg(name: str, version: str = "1.0", latest: str | None = None) -> Package:
-    """An installed Package, optionally carrying the latest version metadata.
-
-    Args:
-        name: The package name.
-        version: The installed version.
-        latest: The upstream version, as `get_outdated` reports it.
-
-    Returns:
-        A Package the upgrade command's renderers can format.
-    """
-    return Package(
-        name=name,
-        kind=PackageKind.FORMULA,
-        versions=[version],
-        metadata={"latest_version": latest} if latest else {},
-    )
 
 
 @pytest.fixture

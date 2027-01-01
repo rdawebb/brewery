@@ -1,10 +1,11 @@
-"""One definition of the catalog column set, in each shape the tests need."""
+"""One definition of the catalog columns and installed packages the tests need."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from brewery.core.catalog import CaskRow, FormulaRow
+from brewery.core.models import Dependency, Package, PackageKind, PackageStatus
 
 # Columns stored as 0/1 in sqlite but typed as bool on the row dataclasses
 _FORMULA_FLAGS = ("keg_only", "has_service", "post_install", "deprecated", "disabled")
@@ -124,3 +125,30 @@ def cask_row(token: str = "firefox", **overrides: Any) -> CaskRow:
         fields[flag] = bool(fields[flag])
 
     return CaskRow(**fields)
+
+
+def formula_package(
+    name: str,
+    status: PackageStatus = PackageStatus.NONE,
+    deps: tuple[str, ...] = (),
+    used_by: tuple[str, ...] = (),
+) -> Package:
+    """An installed formula with the given links.
+
+    Args:
+        name: The formula name.
+        status: Its status flags.
+        deps: Its (transitive) runtime deps.
+        used_by: Its installed dependents.
+
+    Returns:
+        The package.
+    """
+    return Package(
+        name=name,
+        kind=PackageKind.FORMULA,
+        status=status,
+        deps=[Dependency(name=d) for d in deps],
+        used_by=list(used_by),
+        path=f"/hb/Cellar/{name}/1.0",
+    )

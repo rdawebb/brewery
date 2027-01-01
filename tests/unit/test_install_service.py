@@ -5,10 +5,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from _rows import formula_row
+from _rows import formula_package, formula_row
 
 from brewery.core.host import Platform
-from brewery.core.models import Dependency, Package, PackageKind, PackageStatus
+from brewery.core.models import Package, PackageKind, PackageStatus
 from brewery.providers import pipeline
 from brewery.services import cask, install
 from brewery.services.cask import cask_formulae
@@ -25,33 +25,6 @@ def _macos(monkeypatch: pytest.MonkeyPatch) -> None:
             mod, "current_platform", lambda: Platform("arm64", "macos", 14)
         )
     monkeypatch.delenv("HOMEBREW_CASK_OPTS", raising=False)
-
-
-def _formula(
-    name: str,
-    status: PackageStatus = PackageStatus.NONE,
-    deps: tuple[str, ...] = (),
-    used_by: tuple[str, ...] = (),
-) -> Package:
-    """Helper: an installed formula with the given links.
-
-    Args:
-        name: The formula name.
-        status: Its status flags.
-        deps: Its (transitive) runtime deps.
-        used_by: Its installed dependents.
-
-    Returns:
-        The package.
-    """
-    return Package(
-        name=name,
-        kind=PackageKind.FORMULA,
-        status=status,
-        deps=[Dependency(name=d) for d in deps],
-        used_by=list(used_by),
-        path=f"/hb/Cellar/{name}/1.0",
-    )
 
 
 def _repo(
@@ -119,9 +92,14 @@ def test_installing_upgrades_outdated_deps_and_their_links() -> None:
     need; current pkgconf stays; an already-installed name moves nothing.
     """
     catalog = {"rust": ["z3", "pkgconf"], "wget": ["z3"]}
-    z3 = _formula("z3", OUTDATED, used_by=("llvm", "wget"))
-    llvm = _formula("llvm", OUTDATED, deps=("z3",))
-    installed = [z3, llvm, _formula("pkgconf"), _formula("wget", deps=("z3",))]
+    z3 = formula_package("z3", OUTDATED, used_by=("llvm", "wget"))
+    llvm = formula_package("llvm", OUTDATED, deps=("z3",))
+    installed = [
+        z3,
+        llvm,
+        formula_package("pkgconf"),
+        formula_package("wget", deps=("z3",)),
+    ]
 
     upgrades, held = _dep_upgrades(
         _repo(catalog, installed), {"rust": ["rust"], "wget": ["wget"]}
@@ -148,7 +126,7 @@ def test_a_casks_formula_deps_upgrade_their_outdated_deps() -> None:
         "done": {"formula": ["old"]},
     }
     installed = [
-        _formula("z3", OUTDATED),
+        formula_package("z3", OUTDATED),
         Package(name="done", kind=PackageKind.CASK),
     ]
     repo = _repo(catalog, installed, casks)
@@ -170,7 +148,9 @@ def test_a_cask_failing_a_host_requirement_pours_nothing() -> None:
         "new": {"formula": ["tool"], "macos": {">=": ["99"]}},
         "app": {"cask": ["new"], "formula": ["other"]},
     }
-    repo = _repo({"tool": ["z3"], "other": ["z3"]}, [_formula("z3", OUTDATED)], casks)
+    repo = _repo(
+        {"tool": ["z3"], "other": ["z3"]}, [formula_package("z3", OUTDATED)], casks
+    )
 
     needs = cask_formulae(repo, ["new", "app"])[0]
     assert needs == {"new": [], "app": []}
@@ -231,8 +211,8 @@ def test_preview_leaves_out_what_a_pin_holds_back() -> None:
     app needs tool, which needs outdated z3 and missing lib; z3's dependent llvm is
     outdated too, so both would move, until llvm is pinned and app pours nothing.
     """
-    z3 = _formula("z3", OUTDATED, used_by=("llvm",))
-    llvm = _formula("llvm", OUTDATED, deps=("z3",))
+    z3 = formula_package("z3", OUTDATED, used_by=("llvm",))
+    llvm = formula_package("llvm", OUTDATED, deps=("z3",))
     repo = _repo({"tool": ["z3", "lib"]}, [z3, llvm], {"app": {"formula": ["tool"]}})
 
     extras, upgrades, _ = install_extras(repo, ["app"], PackageKind.CASK)
@@ -257,7 +237,7 @@ async def test_a_disabled_formula_is_refused_before_anything_moves(
 
     monkeypatch.setattr(install, "run_install", no_run)
     deps = {"old": ["z3", "lib"], "app": ["old"]}
-    repo = _repo(deps, [_formula("z3", OUTDATED)], disabled=("old",))
+    repo = _repo(deps, [formula_package("z3", OUTDATED)], disabled=("old",))
     repo.cache_mgr.invalidate = lambda: None
 
     assert install_extras(repo, ["old", "app"], PackageKind.FORMULA) == ([], [], {})
@@ -279,9 +259,9 @@ async def test_an_installed_disabled_formula_holds_nothing_back(
     and old gets a caveat rather than failing the install; new, z3 and here are
     deprecated, but here was already installed, so only the others get a warning.
     """
-    z3 = _formula("z3", OUTDATED, used_by=("old",))
-    old = _formula("old", OUTDATED, deps=("z3",))
-    here = _formula("here")
+    z3 = formula_package("z3", OUTDATED, used_by=("old",))
+    old = formula_package("old", OUTDATED, deps=("z3",))
+    here = formula_package("here")
     installed = [z3, old, here]
     repo = _repo(
         {"new": ["z3"]},
@@ -294,9 +274,9 @@ async def test_an_installed_disabled_formula_holds_nothing_back(
 
     async def fake_run(names: list[str], *, old_kegs, **kw) -> SimpleNamespace:
         assert (names, [*old_kegs]) == (["here", "new"], ["z3"])
-        z3_new = _formula("z3")
+        z3_new = formula_package("z3")
         z3_new.versions = ["2.0"]
-        installed[:] = [_formula("new"), z3_new, old, here]
+        installed[:] = [formula_package("new"), z3_new, old, here]
         return SimpleNamespace(errors={})
 
     monkeypatch.setattr(install, "run_install", fake_run)
@@ -329,8 +309,8 @@ async def test_casks_reuse_the_plan_unless_a_pin_holds_one_back(
         return []
 
     monkeypatch.setattr(install, "install_casks", fake_install_casks)
-    z3 = _formula("z3", OUTDATED, used_by=("llvm",))
-    llvm = _formula("llvm", OUTDATED, deps=("z3",))
+    z3 = formula_package("z3", OUTDATED, used_by=("llvm",))
+    llvm = formula_package("llvm", OUTDATED, deps=("z3",))
     repo = _repo({"tool": ["z3"]}, [z3, llvm], {"app": {"formula": ["tool"]}, "ok": {}})
     repo.cache_mgr.invalidate = lambda: None
 

@@ -14,7 +14,7 @@ import zipfile
 
 import msgspec
 import pytest
-from _mocks import _NullSink, _RecordingProgress
+from _mocks import _NullSink, _RecordingProgress, bottle_tab
 from _repo_helpers import _add_alias, _provider_calls, tgz_app
 from _rows import cask_dict, formula_dict
 
@@ -184,16 +184,7 @@ class TestPostInstall:
             Returns:
                 The tab.
             """
-            return BottleTabInfo(
-                homebrew_version="5.1",
-                changed_files=[],
-                source_modified_time=1,
-                compiler="clang",
-                runtime_dependencies=[],
-                built_on={"os": "Macintosh"},
-                path_exec_files=[],
-                installed_size=None,
-            )
+            return bottle_tab()
 
         brew_calls: list[list[str]] = []
 
