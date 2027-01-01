@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -169,6 +170,29 @@ def _no_du(monkeypatch) -> None:
     from brewery.providers import retention  # noqa: F401
 
     monkeypatch.setattr(keg_sizes, "du_many", lambda paths: {})
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch) -> Generator[None, None, None]:
+    """Fail any test that looks up a host, even if the code handles the error.
+
+    A failed download is retried, then reported or passed to brew, so raising alone
+    could go unnoticed.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+    """
+    lookups: list[object] = []
+
+    def getaddrinfo(host, *_args, **_kwargs) -> None:
+        lookups.append(host)
+        raise socket.gaierror(f"network access blocked in tests: {host!r}")
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+
+    yield
+
+    assert not lookups, f"test tried to reach the network: {lookups}"
 
 
 @pytest.fixture
