@@ -24,6 +24,7 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from typing import Any, ClassVar
 
 import msgspec
 import pytest
@@ -31,6 +32,7 @@ from _layout import cask_receipt
 from _rows import cask_row
 from _tar import make_tar
 
+from brewery.core.catalog import CaskRow
 from brewery.core.errors import CellarError, ExtractionError, LinkError
 from brewery.core.fs_state import scan_installed
 from brewery.core.host import Platform
@@ -57,6 +59,8 @@ ARTIFACTS = [
     {"uninstall": [{"quit": "org.example.foo"}]},
     {"app": ["Foo.app"], "target": "/Applications/Foo.app"},
 ]
+
+XAR = b"xar!\x00\x1c" + b"\x00" * 32  # A flat pkg, in terms of magic bytes
 
 
 def _quarantine(path) -> str:
@@ -89,16 +93,57 @@ def _app(root) -> None:
     (root / "Foo.app" / "Contents" / "Current").symlink_to("MacOS")
 
 
-def _row(url: str = "https://example.org/Foo-1.0.zip"):
+def _row(
+    artifacts: list[dict] = ARTIFACTS,
+    *,
+    version: str = "1.0",
+    url: str = "https://e.org/foo",
+    **fields: Any,
+) -> CaskRow:
     """A cask row for the synthetic `foo` cask.
 
     Args:
+        artifacts: The artifact stanzas.
+        version: The cask version.
         url: The download URL, whose filename names a bare download.
+        **fields: Any other columns to set.
 
     Returns:
         The CaskRow.
     """
-    return cask_row("foo", version="1.0", url=url, artifacts=ARTIFACTS)
+    return cask_row("foo", version=version, url=url, artifacts=artifacts, **fields)
+
+
+@pytest.fixture
+def blank(tmp_path) -> Path:
+    """An empty file, to fill out a download whose contents don't matter.
+
+    Args:
+        tmp_path: The pytest tmp_path fixture.
+
+    Returns:
+        The file's path.
+    """
+    path = tmp_path / "blank"
+    path.write_text("")
+
+    return path
+
+
+@pytest.fixture
+def unstageable(tmp_path) -> Path:
+    """A 7z, which brewery can't currently unpack, as a download that fails to stage.
+
+    Args:
+        tmp_path: The pytest tmp_path fixture.
+
+    Returns:
+        The download's path.
+    """
+    path = tmp_path / "unstageable"
+    path.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
+
+    return path
 
 
 @pytest.fixture
@@ -173,13 +218,7 @@ class TestStage:
         token_dir = brew.caskroom / "foo"
         assert _installed_specs(token_dir, "1.0") is None
 
-        row = cask_row(
-            "foo",
-            version="1.0",
-            url="https://example.org/Foo-1.0.zip",
-            url_specs={"branch": "main", "only_path": "ofl/foo"},
-            artifacts=ARTIFACTS,
-        )
+        row = _row(url_specs={"branch": "main", "only_path": "ofl/foo"})
         stage(row, files, brew.caskroom)
 
         assert _installed_specs(token_dir, "1.0") == {"only_path": "ofl/foo"}
@@ -243,7 +282,9 @@ class TestStage:
         download.write_bytes(b"\x00\x01\x00\x00font")
 
         staged = stage(
-            _row("https://example.org/fonts/Foo%5Bwght%5D.ttf"), download, brew.caskroom
+            _row(url="https://example.org/fonts/Foo%5Bwght%5D.ttf"),
+            download,
+            brew.caskroom,
         )
 
         assert (staged / "Foo[wght].ttf").read_bytes() == b"\x00\x01\x00\x00font"
@@ -251,21 +292,21 @@ class TestStage:
     def test_flat_pkg_stages_whole(self, brew, tmp_path) -> None:
         """Test that a xar named `.pkg` is staged as is, as brew's `Pkg` strategy does."""
         download = tmp_path / "download"
-        download.write_bytes(b"xar!\x00\x1c" + b"\x00" * 32)
+        download.write_bytes(XAR)
 
-        staged = stage(_row("https://example.org/Foo-1.0.pkg"), download, brew.caskroom)
+        staged = stage(
+            _row(url="https://example.org/Foo-1.0.pkg"), download, brew.caskroom
+        )
 
         assert (staged / "Foo-1.0.pkg").read_bytes() == download.read_bytes()
 
     def test_bare_pkg_takes_its_stanzas_name(self, brew, tmp_path) -> None:
         """Test that a pkg from a URL without its name is staged as its stanza says."""
         download = tmp_path / "download"
-        download.write_bytes(b"xar!\x00\x1c" + b"\x00" * 32)
-        row = cask_row(
-            "foo",
-            version="1.0",
+        download.write_bytes(XAR)
+        row = _row(
+            [{"pkg": ["Foo Installer.pkg"]}],
             url="https://example.org/download.php?id=1",
-            artifacts=[{"pkg": ["Foo Installer.pkg"]}],
         )
 
         staged = stage(row, download, brew.caskroom)
@@ -273,14 +314,11 @@ class TestStage:
         assert (staged / "Foo Installer.pkg").read_bytes() == download.read_bytes()
 
     def test_unsupported_archive_raises_and_stages_nothing(
-        self, brew, tmp_path
+        self, brew, unstageable
     ) -> None:
         """Test that a 7z goes back to brew, leaving no version behind."""
-        download = tmp_path / "download"
-        download.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
-
         with pytest.raises(ExtractionError, match="7z"):
-            stage(_row(), download, brew.caskroom)
+            stage(_row(), unstageable, brew.caskroom)
 
         assert list((brew.caskroom / "foo").iterdir()) == []
 
@@ -298,24 +336,6 @@ class TestStage:
         ]
 
 
-def _nested(nested: str):
-    """The `foo` cask row with a `nested` container.
-
-    Args:
-        nested: The inner container's path.
-
-    Returns:
-        The CaskRow.
-    """
-    return cask_row(
-        "foo",
-        version="1.0",
-        url="https://example.org/Foo-1.0.zip",
-        artifacts=ARTIFACTS,
-        container={"nested": nested},
-    )
-
-
 class TestStageNested:
     """Tests for stage with a `nested` container."""
 
@@ -324,7 +344,9 @@ class TestStageNested:
         download = tmp_path / "download"
         shutil.copyfile(FIXTURES / "Nested.dmg", download)
 
-        staged = stage(_nested("Inner/Foo.zip"), download, brew.caskroom)
+        staged = stage(
+            _row(container={"nested": "Inner/Foo.zip"}), download, brew.caskroom
+        )
 
         assert sorted(p.name for p in staged.iterdir()) == ["Foo.app"]
         assert (staged / "Foo.app" / "Contents" / "Current").is_symlink()
@@ -339,7 +361,7 @@ class TestStageNested:
         with zipfile.ZipFile(download, "w") as archive:
             archive.write(FIXTURES / "Foo.dmg", "Foo.dmg")
 
-        staged = stage(_nested("Foo.dmg"), download, brew.caskroom)
+        staged = stage(_row(container={"nested": "Foo.dmg"}), download, brew.caskroom)
 
         assert sorted(p.name for p in staged.iterdir()) == ["Foo.app"]
 
@@ -357,7 +379,7 @@ class TestStageNested:
 
         with pytest.raises(ExtractionError, match="outside"):
             stage(
-                _nested(str(zipped) if nested == "abs" else nested),
+                _row(container={"nested": str(zipped) if nested == "abs" else nested}),
                 download,
                 brew.caskroom,
             )
@@ -379,7 +401,7 @@ class TestStageNested:
         )
 
         with pytest.raises(ExtractionError, match="Archive.pax.gz"):
-            stage(_nested("Archive.pax.gz"), download, brew.caskroom)
+            stage(_row(container={"nested": "Archive.pax.gz"}), download, brew.caskroom)
 
         assert list((brew.caskroom / "foo").iterdir()) == []
 
@@ -434,9 +456,7 @@ class TestInstallArtifacts:
         for name in ("foo.bash", "foo.zsh", "foo", "foo.ps1"):
             (src / "completions" / name).write_text("")
 
-        row = cask_row("foo", version="1.0", url="https://e.org/f.zip", artifacts=FULL)
-
-        return stage(row, {p.name: p for p in src.iterdir()}, brew.caskroom)
+        return stage(_row(FULL), {p.name: p for p in src.iterdir()}, brew.caskroom)
 
     @pytest.fixture
     def dirs(self, tmp_path):
@@ -454,7 +474,7 @@ class TestInstallArtifacts:
         self, brew, staged, dirs, host_calls
     ) -> None:
         """Test moves, links, completion renames and the config brew reads back."""
-        row = cask_row("foo", version="1.0", artifacts=FULL)
+        row = _row(FULL)
 
         install_artifacts(row, staged, brew.env, dirs=dirs)
 
@@ -495,7 +515,7 @@ class TestInstallArtifacts:
 
     def test_no_binaries_skips_binary_links(self, brew, staged, dirs) -> None:
         """Test that --no-binaries leaves bin/ alone and still links the rest."""
-        row = cask_row("foo", version="1.0", artifacts=FULL)
+        row = _row(FULL)
 
         install_artifacts(row, staged, brew.env, dirs=dirs, binaries=False)
 
@@ -505,13 +525,11 @@ class TestInstallArtifacts:
     def test_command_wrappers_are_written_and_linked(self, brew, staged, dirs) -> None:
         """Test both wrapper kinds: an env script with quoted args, and `content`."""
         exe = {"executable": "/bin/sh", "args": ["-c", 'echo "$FOO $0 $1"', "a b"]}
-        row = cask_row(
-            "foo",
-            version="1.0",
-            artifacts=[
+        row = _row(
+            [
                 {"command_wrapper": ["foo-run", {**exe, "env": {"FOO": "x"}}]},
                 {"command_wrapper": ["foo-raw", {"content": "$HOMEBREW_PREFIX\n"}]},
-            ],
+            ]
         )
 
         install_artifacts(row, staged, brew.env, dirs=dirs)
@@ -527,7 +545,7 @@ class TestInstallArtifacts:
     @pytest.mark.parametrize("args", [["foo-run"], ["foo-run", {}]])
     def test_malformed_command_wrapper_raises(self, brew, staged, dirs, args) -> None:
         """Test that a wrapper with no content or executable is a CellarError."""
-        row = cask_row("foo", version="1.0", artifacts=[{"command_wrapper": args}])
+        row = _row([{"command_wrapper": args}])
 
         with pytest.raises(CellarError, match="no content or executable"):
             install_artifacts(row, staged, brew.env, dirs=dirs)
@@ -553,11 +571,7 @@ class TestInstallArtifacts:
                 "attributeSetting": 0,
             }
         ]
-        row = cask_row(
-            "foo",
-            version="1.0",
-            artifacts=[{"pkg": ["Foo.pkg", {"choices": choices}]}, {"pkg": ["No.pkg"]}],
-        )
+        row = _row([{"pkg": ["Foo.pkg", {"choices": choices}]}, {"pkg": ["No.pkg"]}])
 
         with pytest.raises(CellarError, match="No.pkg is not there"):
             install_artifacts(row, staged, brew.env, dirs=dirs)
@@ -582,7 +596,7 @@ class TestInstallArtifacts:
         taken = brew.prefix / "bin" / "foo-cli"
         taken.parent.mkdir()
         taken.write_text("mine")
-        row = cask_row("foo", version="1.0", artifacts=FULL)
+        row = _row(FULL)
 
         with pytest.raises(LinkError, match="foo-cli"):
             install_artifacts(row, staged, brew.env, dirs=dirs)
@@ -601,7 +615,7 @@ class TestInstallArtifacts:
         (keg_bin / "foo-cli").write_text("")
         (brew.prefix / "bin").mkdir()
         (brew.prefix / "bin" / "foo-cli").symlink_to(keg_bin / "foo-cli")
-        row = cask_row("foo", version="1.0", artifacts=FULL)
+        row = _row(FULL)
 
         install_artifacts(row, staged, brew.env, dirs=dirs)
 
@@ -615,7 +629,7 @@ class TestInstallArtifacts:
         taken = brew.prefix / "etc" / "bash_completion.d" / "foo"
         taken.parent.mkdir(parents=True)
         taken.write_text("mine")
-        row = cask_row("foo", version="1.0", artifacts=FULL)
+        row = _row(FULL)
 
         with pytest.raises(LinkError, match="bash_completion"):
             install_artifacts(row, staged, brew.env, dirs=dirs)
@@ -625,10 +639,8 @@ class TestInstallArtifacts:
     def test_flight_steps_run_around_the_artifacts(self, brew, staged, dirs) -> None:
         """Test that preflight sees the staged app, and postflight the moved one."""
         mark = {"base": "temp", "path": "seen"}
-        row = cask_row(
-            "foo",
-            version="1.0",
-            artifacts=[
+        row = _row(
+            [
                 {
                     "preflight_steps": [
                         {
@@ -667,7 +679,7 @@ class TestInstallArtifacts:
                         }
                     ]
                 },
-            ],
+            ]
         )
 
         install_artifacts(row, staged, brew.env, dirs=dirs)
@@ -679,22 +691,18 @@ class TestInstallArtifacts:
         assert not (dirs["appdir"] / "Foo.app").stat().st_mode & 0o022
 
     def test_library_artifacts_round_trip_through_cask_opts(
-        self, brew, tmp_path
+        self, brew, tmp_path, blank
     ) -> None:
         """Test a prefpane and screen saver go to `HOMEBREW_CASK_OPTS` dirs and back."""
         panes, savers = tmp_path / "panes", tmp_path / "Screen Savers"
         opts = read_cask_opts(f"--prefpanedir={panes} '--screen_saverdir={savers}'")
-        row = cask_row(
-            "foo",
-            version="1.0",
-            url="https://e.org/foo",
-            artifacts=[
+        row = _row(
+            [
                 {"prefpane": ["Foo.prefPane"]},
                 {"screen_saver": ["Foo.saver"]},
-            ],
+            ]
         )
-        (tmp_path / "x").write_text("")
-        files = {"Foo.prefPane/x": tmp_path / "x", "Foo.saver/x": tmp_path / "x"}
+        files = {"Foo.prefPane/x": blank, "Foo.saver/x": blank}
         staged = stage(row, files, brew.caskroom)
 
         install_artifacts(row, staged, brew.env, dirs=opts.dirs)
@@ -712,7 +720,7 @@ class TestInstallArtifacts:
         assert not (savers / "Foo.saver").exists()
 
     def test_keyboard_layout_clears_the_layout_cache_both_ways(
-        self, brew, tmp_path, monkeypatch
+        self, brew, tmp_path, monkeypatch, blank
     ) -> None:
         """Test that installing and removing a layout delete each cache brew's glob names."""
         caches = tmp_path / "Caches"
@@ -725,14 +733,8 @@ class TestInstallArtifacts:
         monkeypatch.setattr(caskroom, "run_sudo", lambda *a, **_: calls.append(a))
         layouts = tmp_path / "Keyboard Layouts"
         opts = read_cask_opts(f"'--keyboard_layoutdir={layouts}'")
-        row = cask_row(
-            "foo",
-            version="1.0",
-            url="https://e.org/foo",
-            artifacts=[{"keyboard_layout": ["Foo.bundle"]}],
-        )
-        (tmp_path / "x").write_text("")
-        staged = stage(row, {"Foo.bundle/x": tmp_path / "x"}, brew.caskroom)
+        row = _row([{"keyboard_layout": ["Foo.bundle"]}])
+        staged = stage(row, {"Foo.bundle/x": blank}, brew.caskroom)
         rm = (
             "/bin/rm",
             "-f",
@@ -751,9 +753,7 @@ class TestInstallArtifacts:
         assert not (layouts / "Foo.bundle").exists()
         assert calls == [rm, rm]
 
-    def test_uninstall_runs_steps_around_the_removal(
-        self, brew, dirs, tmp_path
-    ) -> None:
+    def test_uninstall_runs_steps_around_the_removal(self, brew, dirs, blank) -> None:
         """Test brew's uninstall order, and that only `uninstall: true` links go."""
         app = {"base": "staged_path", "path": "Foo.app"}
 
@@ -766,11 +766,8 @@ class TestInstallArtifacts:
             path = {"base": "homebrew_prefix", "path": name}
             return {"type": "touch", "path": path, "guards": [guard]}
 
-        row = cask_row(
-            "foo",
-            version="1.0",
-            url="https://e.org/foo",
-            artifacts=[
+        row = _row(
+            [
                 {"preflight_steps": [{"steps": [link("drop", {"uninstall": True})]}]},
                 {"preflight_steps": [{"steps": [link("keep", {})]}]},
                 {"uninstall_preflight_steps": [{"steps": [touch("pre", "if_exists")]}]},
@@ -780,10 +777,9 @@ class TestInstallArtifacts:
                         {"steps": [touch("post", "unless_exists")]}
                     ]
                 },
-            ],
+            ]
         )
-        (tmp_path / "x").write_text("")
-        staged = stage(row, {"Foo.app/x": tmp_path / "x"}, brew.caskroom)
+        staged = stage(row, {"Foo.app/x": blank}, brew.caskroom)
         install_artifacts(row, staged, brew.env, dirs=dirs)
 
         uninstall_cask("foo", brew.env)
@@ -798,17 +794,24 @@ class TestInstallArtifacts:
 class TestUpgradeCask:
     """Tests for upgrade_cask."""
 
+    # Envs moved out of the version dir and back across an upgrade, like miniconda
+    _ENVS: ClassVar = {"base": "staged_path", "path": "envs"}
+    _SAVED: ClassVar = {"path": "{{temp}}/{{token}}-envs"}
+
+    @staticmethod
+    def _move(source: dict, target: dict, guard: str) -> dict:
+        """A step stanza moving `source` to `target`, if `guard` exists."""
+        step = {
+            "type": "move",
+            "source": source,
+            "target": target,
+            "guards": [{"path": guard, "condition": "if_exists"}],
+        }
+
+        return {"steps": [step]}
+
     def test_failed_upgrade_restores_old_only_path(self, brew, tmp_path) -> None:
         """Test that a rollback puts the old font back under the old `only_path`."""
-
-        def font_row(version: str, only_path: str, artifacts: list):
-            return cask_row(
-                "foo",
-                version=version,
-                url="https://github.com/example/fonts",
-                url_specs={"only_path": only_path},
-                artifacts=artifacts,
-            )
 
         old_font, new_font, cli = (tmp_path / n for n in ("old", "new", "cli"))
         old_font.write_bytes(b"old")
@@ -817,14 +820,16 @@ class TestUpgradeCask:
         dirs = {"fontdir": tmp_path / "fonts"}
         font = {"font": ["Foo.ttf"]}
 
-        old = font_row("1.0", "a", [font])
+        old = _row([font], url_specs={"only_path": "a"})
         staged = stage(old, {"a/Foo.ttf": old_font}, brew.caskroom)
         install_artifacts(old, staged, brew.env, dirs=dirs)
 
         taken = brew.prefix / "bin" / "foo-cli"
         taken.parent.mkdir()
         taken.write_text("mine")
-        new = font_row("2.0", "b", [font, {"binary": ["foo-cli"]}])
+        new = _row(
+            [font, {"binary": ["foo-cli"]}], version="2.0", url_specs={"only_path": "b"}
+        )
         download = {"b/Foo.ttf": new_font, "b/foo-cli": cli}
 
         with pytest.raises(LinkError, match="foo-cli"):
@@ -836,119 +841,58 @@ class TestUpgradeCask:
         assert not (staged / "b").exists()
         assert not (brew.caskroom / "foo" / "2.0").exists()
 
-    def test_steps_carry_files_across_an_upgrade(self, brew, tmp_path) -> None:
+    def test_steps_carry_files_across_an_upgrade(
+        self, brew, blank, unstageable
+    ) -> None:
         """Test envs kept as miniconda's are, through a shared `{{temp}}`.
 
         Here in the version dir, which an upgrade removes: a failed upgrade's
         rollback reruns the old postflight, which moves them back; a successful
         one's new postflight moves them into the new version.
         """
-        saved = {"path": "{{temp}}/{{token}}-envs"}
-        envs = {"base": "staged_path", "path": "envs"}
-
-        def move(source, target):
-            guard = {
-                "path": "{{staged_path}}/envs" if source is envs else saved["path"]
-            }
-            guard["condition"] = "if_exists"
-            return {
-                "type": "move",
-                "source": source,
-                "target": target,
-                "guards": [guard],
-            }
-
-        def row(version):
-            out, back = move(envs, saved), move(saved, envs)
-            return cask_row(
-                "foo",
-                version=version,
-                url="https://e.org/foo",
-                artifacts=[
-                    {"uninstall_preflight_steps": [{"steps": [out]}]},
-                    {"postflight_steps": [{"steps": [back]}]},
-                ],
-            )
-
-        (tmp_path / "x").write_text("")
-        install_artifacts(
-            row("1.0"),
-            stage(row("1.0"), {"x": tmp_path / "x"}, brew.caskroom),
-            brew.env,
-        )
+        out = self._move(self._ENVS, self._SAVED, "{{staged_path}}/envs")
+        back = self._move(self._SAVED, self._ENVS, self._SAVED["path"])
+        artifacts = [
+            {"uninstall_preflight_steps": [out]},
+            {"postflight_steps": [back]},
+        ]
+        old, new = _row(artifacts), _row(artifacts, version="2.0")
+        install_artifacts(old, stage(old, {"x": blank}, brew.caskroom), brew.env)
         (brew.caskroom / "foo" / "1.0" / "envs" / "py").mkdir(parents=True)
 
-        bad = tmp_path / "bad"
-        bad.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
         with pytest.raises(ExtractionError):
-            upgrade_cask(row("2.0"), bad, brew.env)
+            upgrade_cask(new, unstageable, brew.env)
 
         assert (brew.caskroom / "foo" / "1.0" / "envs" / "py").is_dir()
 
-        upgrade_cask(row("2.0"), {"x": tmp_path / "x"}, brew.env)
+        upgrade_cask(new, {"x": blank}, brew.env)
 
         assert not (brew.caskroom / "foo" / "1.0").exists()
         assert (brew.caskroom / "foo" / "2.0" / "envs" / "py").is_dir()
 
-    def test_partly_uninstalled_upgrade_reruns_steps(self, brew, tmp_path) -> None:
+    def test_partly_uninstalled_upgrade_reruns_steps(self, brew, blank) -> None:
         """Test a rollback reruns the old steps when the old uninstall fails partway."""
-        saved = {"path": "{{temp}}/{{token}}-envs"}
-        envs = {"base": "staged_path", "path": "envs"}
-
-        def move(source, target, guard):
-            return {
-                "type": "move",
-                "source": source,
-                "target": target,
-                "guards": [{"path": guard, "condition": "if_exists"}],
-            }
-
+        out = self._move(self._ENVS, self._SAVED, "{{staged_path}}/envs")
+        back = self._move(self._SAVED, self._ENVS, self._SAVED["path"])
+        # Fails once the envs are moved out, before the old version's backed up
         missing = {"base": "staged_path", "path": "missing"}
-
-        def row(version):
-            return cask_row(
-                "foo",
-                version=version,
-                url="https://e.org/foo",
-                artifacts=[
-                    {
-                        "uninstall_preflight_steps": [
-                            {"steps": [move(envs, saved, "{{staged_path}}/envs")]}
-                        ]
-                    },
-                    {
-                        "postflight_steps": [
-                            {"steps": [move(saved, envs, saved["path"])]}
-                        ]
-                    },
-                    # Fails once the envs are moved out, before the old version's backed up
-                    {
-                        "uninstall_postflight_steps": [
-                            {
-                                "steps": [
-                                    {"type": "move", "source": missing, "target": envs}
-                                ]
-                            }
-                        ]
-                    },
-                ],
-            )
-
-        (tmp_path / "x").write_text("")
-        install_artifacts(
-            row("1.0"),
-            stage(row("1.0"), {"x": tmp_path / "x"}, brew.caskroom),
-            brew.env,
-        )
+        fail = {"steps": [{"type": "move", "source": missing, "target": self._ENVS}]}
+        artifacts = [
+            {"uninstall_preflight_steps": [out]},
+            {"postflight_steps": [back]},
+            {"uninstall_postflight_steps": [fail]},
+        ]
+        old, new = _row(artifacts), _row(artifacts, version="2.0")
+        install_artifacts(old, stage(old, {"x": blank}, brew.caskroom), brew.env)
         (brew.caskroom / "foo" / "1.0" / "envs" / "py").mkdir(parents=True)
 
         with pytest.raises(CellarError):
-            upgrade_cask(row("2.0"), {"x": tmp_path / "x"}, brew.env)
+            upgrade_cask(new, {"x": blank}, brew.env)
 
         assert (brew.caskroom / "foo" / "1.0" / "envs" / "py").is_dir()
 
     def test_failed_pkg_upgrade_reinstalls_the_old_pkg(
-        self, brew, tmp_path, monkeypatch
+        self, brew, tmp_path, monkeypatch, unstageable
     ) -> None:
         """Test that a rollback reinstalls the old pkg its `pkgutil` removed.
 
@@ -965,12 +909,7 @@ class TestUpgradeCask:
         pkgutil = {"uninstall": [{"pkgutil": "org.example.foo"}]}
         old_pkg = tmp_path / "old"
         old_pkg.write_bytes(b"xar!old")
-        old = cask_row(
-            "foo",
-            version="1.0",
-            url="https://e.org/Foo-1.0.pkg",
-            artifacts=[{"pkg": ["Foo-1.0.pkg"]}, pkgutil],
-        )
+        old = _row([{"pkg": ["Foo-1.0.pkg"]}, pkgutil], url="https://e.org/Foo-1.0.pkg")
         staged = stage(old, old_pkg, brew.caskroom)
         install_artifacts(old, staged, brew.env)
 
@@ -981,18 +920,11 @@ class TestUpgradeCask:
         )
         calls.clear()
 
-        bad = tmp_path / "new"
-        bad.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
         choices = {"pkg": ["Foo-2.0.pkg", {"choices": [{"choiceIdentifier": "x"}]}]}
-        new = cask_row(
-            "foo",
-            version="2.0",
-            url="https://e.org/Foo-2.0.pkg",
-            artifacts=[choices, pkgutil],
-        )
+        new = _row([choices, pkgutil], version="2.0", url="https://e.org/Foo-2.0.pkg")
 
         with pytest.raises(ExtractionError):
-            upgrade_cask(new, bad, brew.env)
+            upgrade_cask(new, unstageable, brew.env)
 
         assert [c[:3] for c in calls] == [
             ("/usr/sbin/installer", "-pkg", str(staged / "Foo-1.0.pkg"))
@@ -1012,11 +944,8 @@ def _scripted(version: str):
         The CaskRow.
     """
     marker = "$HOMEBREW_PREFIX/marker"
-    return cask_row(
-        "foo",
-        version=version,
-        url="https://e.org/foo",
-        artifacts=[
+    return _row(
+        [
             {"installer": [{"script": {"executable": "setup.sh", "args": [marker]}}]},
             {
                 "uninstall": [
@@ -1025,6 +954,7 @@ def _scripted(version: str):
                 ]
             },
         ],
+        version=version,
     )
 
 
@@ -1070,10 +1000,8 @@ class TestInstallerScripts:
     ) -> None:
         """Test that a `generated_script`, as libreoffice's language packs use, is in
         the version dir by the time the `installer script` after it runs."""
-        row = cask_row(
-            "foo",
-            url="https://e.org/foo",
-            artifacts=[
+        row = _row(
+            [
                 {
                     "generated_script": [
                         "gen.sh",
@@ -1090,7 +1018,7 @@ class TestInstallerScripts:
                         }
                     ]
                 },
-            ],
+            ]
         )
         staged = stage(row, {"setup.sh": scripts["setup.sh"]}, brew.caskroom)
 
@@ -1098,16 +1026,10 @@ class TestInstallerScripts:
 
         assert (brew.prefix / "m").read_text() == "gen\n"
 
-    def test_manual_installer_is_left_to_the_user(self, brew, tmp_path) -> None:
+    def test_manual_installer_is_left_to_the_user(self, brew, blank) -> None:
         """Test that a manual installer is staged and how to open it returned."""
-        (tmp_path / "x").write_text("")
-        row = cask_row(
-            "foo",
-            version="1.0",
-            url="https://e.org/foo",
-            artifacts=[{"installer": [{"manual": "Setup.app"}]}],
-        )
-        staged = stage(row, {"Setup.app/x": tmp_path / "x"}, brew.caskroom)
+        row = _row([{"installer": [{"manual": "Setup.app"}]}])
+        staged = stage(row, {"Setup.app/x": blank}, brew.caskroom)
 
         note = install_artifacts(row, staged, brew.env)
 
@@ -1116,17 +1038,11 @@ class TestInstallerScripts:
 
     @pytest.mark.parametrize(("major", "caveat"), [(13, False), (14, True)])
     def test_kext_caveat_from_sonoma(
-        self, brew, tmp_path, monkeypatch, major, caveat
+        self, brew, monkeypatch, major, caveat, blank
     ) -> None:
         """Test that a cask uninstalling a kext gets brew's caveat from Sonoma."""
-        (tmp_path / "x").write_text("")
-        row = cask_row(
-            "foo",
-            version="1.0",
-            url="https://e.org/foo",
-            artifacts=[{"uninstall": [{"kext": "com.example.foo"}]}],
-        )
-        staged = stage(row, {"x": tmp_path / "x"}, brew.caskroom)
+        row = _row([{"uninstall": [{"kext": "com.example.foo"}]}])
+        staged = stage(row, {"x": blank}, brew.caskroom)
         monkeypatch.setattr(
             caskroom, "current_platform", lambda: Platform("arm64", "macos", major)
         )
@@ -1136,7 +1052,7 @@ class TestInstallerScripts:
         assert note.startswith("requires a kernel extension") is caveat
 
     def test_failed_upgrade_reruns_the_old_installer(
-        self, brew, tmp_path, scripts
+        self, brew, scripts, unstageable
     ) -> None:
         """Test that a rollback reruns the installer the uninstall script undid.
 
@@ -1152,11 +1068,8 @@ class TestInstallerScripts:
             msgspec.json.encode({**data, "uninstall_artifacts": uninstall})
         )
 
-        bad = tmp_path / "new"
-        bad.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
-
         with pytest.raises(ExtractionError):
-            upgrade_cask(_scripted("2.0"), bad, brew.env)
+            upgrade_cask(_scripted("2.0"), unstageable, brew.env)
 
         assert (brew.prefix / "marker").read_text() == "ran\n"
 
@@ -1185,14 +1098,9 @@ class TestGeneratedCompletions:
 
     @staticmethod
     def _row(*args, version="1.0"):
-        return cask_row(
-            "foo",
-            version=version,
-            url="https://e.org/foo",
-            artifacts=[
-                {"generate_completions_from_executable": ["bin/foo-cli", *args]}
-            ],
-        )
+        stanza = {"generate_completions_from_executable": ["bin/foo-cli", *args]}
+
+        return _row([stanza], version=version)
 
     @pytest.mark.parametrize(
         ("args", "path", "out"),
@@ -1277,7 +1185,7 @@ class TestGeneratedCompletions:
         assert link.resolve() == keg.resolve()
         assert keg.read_text() == "formula\n"
 
-    def test_upgrade_replaces_old_completions(self, brew, cli, tmp_path) -> None:
+    def test_upgrade_replaces_old_completions(self, brew, cli, unstageable) -> None:
         """Test that an upgrade removes completions the new version doesn't write,
         and that a failed one puts the old ones back."""
         old = self._row({"base_name": "old", "shell_parameter_format": "none"})
@@ -1288,10 +1196,8 @@ class TestGeneratedCompletions:
         new = self._row(
             {"shell_parameter_format": "none", "shells": ["bash"]}, version="2.0"
         )
-        bad = tmp_path / "bad"
-        bad.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
         with pytest.raises(ExtractionError):
-            upgrade_cask(new, bad, brew.env)
+            upgrade_cask(new, unstageable, brew.env)
 
         assert (bash / "old").read_text() == "edited\n"
         assert not (bash / "foo-cli").exists()
