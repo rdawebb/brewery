@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from _mocks import MockHTTPClient, patch_httpx2
-from _stubs import MockPorts, _run_brew
 
 import brewery.providers.pipeline as svc
 from brewery.core.host import Platform
@@ -17,6 +17,25 @@ from brewery.providers.orchestrator import InstallConfig, InstallReport, Outcome
 pytestmark = pytest.mark.asyncio
 
 _INTEL = Platform("amd64", "macos", macos_major=15)
+
+
+class MockPorts:
+    """The three ports the pipeline needs, as opaque sentinels.
+
+    The pipeline only forwards them, so identity is all a test needs to assert;
+    they are `Any` because no method on them is ever called.
+    """
+
+    def __init__(self) -> None:
+        """Initialise with distinct catalog, cache_mgr, and formula sentinels."""
+        self.catalog: Any = object()
+        self.cache_mgr: Any = object()
+        self.formula: Any = object()
+
+
+async def _run_brew(args) -> None:
+    """No-op brew runner stub used to construct a BrewAdapter in tests."""
+    return
 
 
 class MockDownloader:

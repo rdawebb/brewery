@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from relocator_helpers import (
+from _relocator import (
     _lc_dylib,
     _relocate_tree,
     _thin_macho,

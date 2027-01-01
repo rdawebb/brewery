@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from relocator_helpers import (
+from _relocator import (
     _dep,
 )
 

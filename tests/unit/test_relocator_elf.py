@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from relocator_helpers import (
+from _relocator import (
     _elf64,
     _keg_with_elf,
     _relocate_tree,

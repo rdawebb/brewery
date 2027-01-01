@@ -6,7 +6,7 @@ import os
 import struct
 
 import pytest
-from relocator_helpers import (
+from _relocator import (
     _CPU_ARM64,
     _MH_DYLIB,
     _fat_macho,

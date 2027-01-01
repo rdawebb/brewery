@@ -7,7 +7,7 @@ import struct
 from pathlib import Path
 
 import pytest
-from relocator_helpers import open_reader
+from _relocator import open_reader
 
 from brewery.providers.relocator import reader as reader_mod
 

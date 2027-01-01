@@ -7,7 +7,7 @@ import os
 import threading
 from pathlib import Path
 
-from relocator_helpers import (
+from _relocator import (
     _keg_with_dylib,
     _lc_dylib,
     _relocate_tree,
