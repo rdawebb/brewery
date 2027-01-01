@@ -10,7 +10,7 @@ import sys
 import msgspec
 import pytest
 from _layout import cask_receipt
-from _mocks import _NullSink, _RecordingProgress, bottle_tab
+from _mocks import _RecordingProgress
 from _repo_helpers import _provider_calls, tgz_app
 from _rows import cask_dict, formula_dict
 
@@ -226,16 +226,12 @@ class TestUpgrade:
         assert ("finish", "good", Outcome.BREW_UPGRADE.value) in progress.events
 
     async def test_native_upgrade_bumps_version_and_retains_old(
-        self, brew, empty_catalog, monkeypatch
+        self, brew, empty_catalog, monkeypatch, native_pour
     ) -> None:
         """Test that a native upgrade links the new version and keeps the old as a stamped stale keg."""
         from pathlib import Path
 
-        import brewery.providers.orchestrator as orch_mod
-        import brewery.providers.pipeline as install_svc
         from brewery.core import config
-        from brewery.core.shell import BrewResult
-        from brewery.providers.manifest import BottleTabInfo
 
         # Installed state: wget 1.0, opt -> 1.0, minimal receipt
         brew.formula(
@@ -270,62 +266,7 @@ class TestUpgrade:
         staged = brew.prefix.parent / "staged_wget"
         (staged / "bin").mkdir(parents=True)
         (staged / "bin" / "wget").write_text("v2")
-
-        class MockDownloader:
-            def __init__(self, cache_dir, client):  # build_orchestrator's call shape
-                """Initialise the mock downloader with a cache directory and client."""
-
-            async def fetch(self, ref, *, on_progress=None) -> Path:
-                """Return a mock Path for the wget tarball.
-
-                Args:
-                    ref: The reference to fetch (unused).
-                    on_progress: Optional progress callback (unused).
-
-                Returns:
-                    A Path object pointing to the fake wget tarball.
-                """
-                return Path("/fake/wget.tar.gz")
-
-        async def mock_tab(
-            client, *, name, version, bottle_sha256, revision, rebuild
-        ) -> BottleTabInfo:
-            """Return a mock BottleTabInfo for the wget package.
-
-            Args:
-                name: The package name.
-                version: The package version.
-                bottle_sha256: The SHA-256 hash of the bottle.
-                revision: The revision number.
-                rebuild: Whether the bottle needs to be rebuilt.
-
-            Returns:
-                A BottleTabInfo object with mock data for the wget package.
-            """
-            return bottle_tab()
-
-        monkeypatch.setattr(install_svc, "Downloader", MockDownloader)
-        monkeypatch.setattr(install_svc, "fetch_bottle_tab", mock_tab)
-        monkeypatch.setattr(
-            orch_mod, "extract_bottle", lambda bp, st, *, sink=None: staged
-        )
-        monkeypatch.setattr(orch_mod, "StreamRelocator", lambda **kw: _NullSink())
-
-        # Defensive: a stray fallback must never reach the real brew binary
-        async def no_brew(args, *, output=None, check=None):
-            """Raise an exception to ensure no real brew call is made.
-
-            Args:
-                args: The command-line arguments for the brew call.
-                output: The output file path (unused).
-                check: Whether to raise an exception on non-zero return code (unused).
-
-            Returns:
-                A BrewResult object with empty stdout/stderr and returncode 0.
-            """
-            return BrewResult(stdout="", stderr="", returncode=0)
-
-        monkeypatch.setattr("brewery.providers.brew.run_brew", no_brew)
+        brew_calls = native_pour(staged)
 
         repo = Repository(catalog=empty_catalog)
         caveats: list[tuple[str, str]] = []
@@ -340,6 +281,7 @@ class TestUpgrade:
         assert upgraded[0].versions[0] == "2.0"
         assert current == []
         assert failures == []
+        assert brew_calls == []
 
         # New keg linked; opt and the prefix link point at 2.0
         new = brew.cellar / "wget" / "2.0"

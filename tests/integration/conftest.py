@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from _mocks import _NullSink, bottle_tab
 from _rows import cask_dict
 
 import brewery.providers.cask_directives as directives
 from brewery.core.catalog.parser import _json_text
+from brewery.core.shell import BrewResult
+from brewery.providers import brew as brew_mod
+from brewery.providers import orchestrator, pipeline
+from brewery.services import install as install_service
+from brewery.services import upgrade as upgrade_service
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
-    from pathlib import Path
 
     from brewery.core.catalog import Catalog
+    from brewery.providers.manifest import BottleTabInfo
 
 
 @pytest.fixture
@@ -89,3 +96,55 @@ def write_cask(repo, appdir) -> Callable[..., None]:
         repo.catalog.write_casks(list(rows.values()))
 
     return write
+
+
+@pytest.fixture
+def native_pour(monkeypatch) -> Callable[[Path], list[list[str]]]:
+    """Build a test helper that simulates pouring into a staged keg.
+
+    The download, the bottle's tab, the extraction and the relocation are all
+    stubbed; the linking, receipt and hooks after them are real; brew execution
+    is recorded and stubbed to succeed.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        A helper that takes a staged keg path and returns the arguments from each
+        brew execution made during that pour.
+    """
+
+    class Downloader:
+        """Hands back a bottle path, which the patched extraction never opens."""
+
+        def __init__(self, cache_dir, client) -> None:
+            """Accept the pipeline's arguments."""
+
+        async def fetch(self, ref, *, on_progress=None) -> Path:
+            """Return a placeholder bottle path."""
+            return Path("/fake/bottle.tar.gz")
+
+    async def tab(client, **_: object) -> BottleTabInfo:
+        return bottle_tab()
+
+    def pour(staged: Path) -> list[list[str]]:
+        calls: list[list[str]] = []
+
+        async def run_brew(args: list[str], **_: object) -> BrewResult:
+            calls.append(args)
+            return BrewResult(stdout="", stderr="", returncode=0)
+
+        monkeypatch.setattr(pipeline, "Downloader", Downloader)
+        monkeypatch.setattr(pipeline, "fetch_bottle_tab", tab)
+        monkeypatch.setattr(
+            orchestrator, "extract_bottle", lambda bp, st, *, sink=None: staged
+        )
+        monkeypatch.setattr(orchestrator, "StreamRelocator", lambda **_: _NullSink())
+
+        # Each holds its own reference
+        for mod in (brew_mod, install_service, upgrade_service):
+            monkeypatch.setattr(mod, "run_brew", run_brew)
+
+        return calls
+
+    return pour

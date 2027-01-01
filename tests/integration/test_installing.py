@@ -14,7 +14,7 @@ import zipfile
 import msgspec
 import pytest
 from _layout import cask_receipt
-from _mocks import _NullSink, _RecordingProgress, bottle_tab
+from _mocks import _RecordingProgress
 from _repo_helpers import _add_alias, _provider_calls, tgz_app
 from _rows import cask_dict, formula_dict
 
@@ -106,19 +106,14 @@ class TestPostInstall:
     """Tests for running a poured formula's post-install hook."""
 
     async def test_known_steps_run_without_brew(
-        self, brew, empty_catalog, monkeypatch
+        self, brew, empty_catalog, monkeypatch, native_pour
     ) -> None:
         """Test that a pour's declarative hook runs natively, with no `brew` call.
 
         It writes under the real prefix, through `var` and `pkgetc`, with the
         formula's tokens filled in.
         """
-        from pathlib import Path
-
-        import brewery.providers.orchestrator as orch_mod
-        import brewery.services.install as install_mod
         from brewery.core import config
-        from brewery.providers.manifest import BottleTabInfo
 
         monkeypatch.setattr(config, "_env_cache", brew.env)
         steps = [
@@ -148,64 +143,7 @@ class TestPostInstall:
         staged = brew.prefix.parent / "staged_hooked"
         (staged / "bin").mkdir(parents=True)
         (staged / "bin" / "hooked").write_text("bin")
-
-        class Downloader:
-            """Hands back a bottle path; extraction is patched to `staged`."""
-
-            def __init__(self, cache_dir, client) -> None:
-                """Accept the pipeline's arguments.
-
-                Args:
-                    cache_dir: Unused.
-                    client: Unused.
-                """
-
-            async def fetch(self, ref, *, on_progress=None) -> Path:
-                """Return a placeholder bottle path.
-
-                Args:
-                    ref: Unused.
-                    on_progress: Unused.
-
-                Returns:
-                    The path.
-                """
-                return Path("/fake/hooked.tar.gz")
-
-        async def tab(client, **kw) -> BottleTabInfo:
-            """Return a minimal tab.
-
-            Args:
-                client: Unused.
-                **kw: Unused.
-
-            Returns:
-                The tab.
-            """
-            return bottle_tab()
-
-        brew_calls: list[list[str]] = []
-
-        async def run_brew(args, **kw) -> BrewResult:
-            """Record a brew call.
-
-            Args:
-                args: The brew arguments.
-                **kw: Unused.
-
-            Returns:
-                A successful result.
-            """
-            brew_calls.append(args)
-            return BrewResult(stdout="", stderr="", returncode=0)
-
-        monkeypatch.setattr(pipeline, "Downloader", Downloader)
-        monkeypatch.setattr(pipeline, "fetch_bottle_tab", tab)
-        monkeypatch.setattr(
-            orch_mod, "extract_bottle", lambda bp, st, *, sink=None: staged
-        )
-        monkeypatch.setattr(orch_mod, "StreamRelocator", lambda **kw: _NullSink())
-        monkeypatch.setattr(install_mod, "run_brew", run_brew)
+        brew_calls = native_pour(staged)
 
         installed, failures = await install_packages(
             Repository(catalog=empty_catalog), ["hooked"], kind=PackageKind.FORMULA
