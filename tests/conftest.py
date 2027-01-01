@@ -14,7 +14,7 @@ import sys
 import tempfile
 from collections.abc import Generator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -264,7 +264,7 @@ def fixture_text() -> dict[str, str]:
 
 
 @pytest.fixture
-def fixture_json(fixture_text) -> dict[str, dict]:
+def fixture_json(fixture_text) -> dict[str, Any]:
     """Parse all fixture text as JSON.
 
     Args:
@@ -294,69 +294,28 @@ def brew(tmp_path) -> Brew:
 
 
 @pytest.fixture
-def catalog(fixture_json) -> Generator[Catalog, None, None]:
-    """Populate a Catalog from the formula/cask fixture JSON and yield it.
+def catalog(fixture_text) -> Generator[Catalog, None, None]:
+    """Populate a Catalog from the formula/cask fixture feeds and yield it.
 
     The DB lives in the test-isolated BREWERY_CACHE_DIR (set above), so it
-    never touches the real cache.
+    never touches the real cache. The platform is pinned, as the deps and
+    bottles loaded depend on it, to one the feed has no bottles for: with one,
+    an install or upgrade would try to download it.
 
     Args:
-        fixture_json: The fixture JSON fixture.
+        fixture_text: The fixture text fixture.
 
     Yields:
         The populated Catalog.
     """
     from brewery.core.catalog import Catalog
-    from brewery.core.catalog.parser import _parse_cask
+    from brewery.core.catalog.parser import load_casks, load_formulae
+    from brewery.core.host import Platform
 
-    formula_data: dict = fixture_json["formula"]
-    cask_data: dict = fixture_json["cask"]
-
+    platform = Platform(arch="arm64", os="macos", macos_major=13)
     cat = Catalog()
-
-    formulae = [
-        {
-            "name": f["name"],
-            "desc": f.get("desc"),
-            "homepage": f.get("homepage"),
-            "tap": f.get("tap"),
-            "version": f["versions"]["stable"],
-            "revision": f.get("revision", 0),
-            "version_scheme": f.get("version_scheme", 0),
-            "keg_only": int(f.get("keg_only", False)),
-            "has_service": int(bool(f.get("service"))),
-            "post_install": int(bool(f.get("post_install_caveat"))),
-            "post_install_steps": None,
-            "bottle_url": None,
-            "bottle_sha256": None,
-            "bottle_cellar": None,
-            "bottle_rebuild": 0,
-            "deprecated": int(f.get("deprecated", False)),
-            "disabled": int(f.get("disabled", False)),
-            "status_reason": None,
-            "replacement": None,
-            "disable_date": None,
-        }
-        for f in formula_data["formulae"]
-    ]
-
-    deps = [
-        {"pkg": f["name"], "dep": dep, "kind": "runtime"}
-        for f in formula_data["formulae"]
-        for dep in f.get("dependencies", [])
-    ]
-
-    aliases = [
-        {"alias": a, "name": f["name"]}
-        for f in formula_data["formulae"]
-        for a in f.get("aliases", [])
-    ]
-
-    cat.write_formulae(formulae, deps, aliases)
-
-    casks = [_parse_cask(c) for c in cask_data["casks"]]
-
-    cat.write_casks(casks)
+    load_formulae(cat, fixture_text["formula"].encode(), platform)
+    load_casks(cat, fixture_text["cask"].encode(), platform)
 
     yield cat
 

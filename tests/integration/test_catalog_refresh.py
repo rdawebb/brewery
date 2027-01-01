@@ -42,33 +42,6 @@ async def _noop(*args, **kwargs) -> None:
     """
 
 
-def _formula_body(fixture_text) -> bytes:
-    """Unwrap the fixture into the raw top-level list load_formulae expects.
-
-    The real formula.json is a top-level JSON array; the test fixture wraps it
-    as {"formulae": [...]}, so the list is extracted here.
-
-    Args:
-        fixture_text: The fixture text containing the formula data.
-
-    Returns:
-        The raw top-level list of formulae.
-    """
-    return msgspec.json.encode(msgspec.json.decode(fixture_text["formula"])["formulae"])
-
-
-def _cask_body(fixture_text) -> bytes:
-    """Unwrap the fixture into the raw top-level list load_casks expects.
-
-    Args:
-        fixture_text: The fixture text containing the cask data.
-
-    Returns:
-        The raw top-level list of casks.
-    """
-    return msgspec.json.encode(msgspec.json.decode(fixture_text["cask"])["casks"])
-
-
 class TestRefreshLoads:
     """Tests for the changed-feed load path."""
 
@@ -80,11 +53,11 @@ class TestRefreshLoads:
         client = MockHTTPClient(
             both_feeds(
                 ok(
-                    _formula_body(fixture_text),
+                    fixture_text["formula"].encode(),
                     ETag='"f1"',
                     **{"Last-Modified": modified},
                 ),
-                ok(_cask_body(fixture_text), ETag='"c1"'),
+                ok(fixture_text["cask"].encode(), ETag='"c1"'),
             )
         )
         await refresh_catalog(empty_catalog, client=client)
@@ -112,8 +85,8 @@ class TestConditionalRequests:
         """
         first = MockHTTPClient(
             both_feeds(
-                ok(_formula_body(fixture_text), ETag='"f1"'),
-                ok(_cask_body(fixture_text), ETag='"c1"'),
+                ok(fixture_text["formula"].encode(), ETag='"f1"'),
+                ok(fixture_text["cask"].encode(), ETag='"c1"'),
             )
         )
         await refresh_catalog(empty_catalog, client=first)
@@ -206,7 +179,7 @@ class TestRepoIndex:
         from brewery.core.settings import write_setting
 
         monkeypatch.setenv("BREWERY_CONFIG_HOME", str(empty_catalog.db_path.parent))
-        obj = msgspec.json.decode(_formula_body(fixture_text))[0] | {
+        obj = msgspec.json.decode(fixture_text["formula"])[0] | {
             "name": "needs-sqlite",
             "dependencies": [],
             "uses_from_macos": ["sqlite"],
@@ -268,8 +241,8 @@ class TestClientLifecycle:
         """Test that a caller-supplied client is not closed by refresh_catalog."""
         client = MockHTTPClient(
             both_feeds(
-                ok(_formula_body(fixture_text)),
-                ok(_cask_body(fixture_text)),
+                ok(fixture_text["formula"].encode()),
+                ok(fixture_text["cask"].encode()),
             )
         )
         await refresh_catalog(empty_catalog, client=client)
