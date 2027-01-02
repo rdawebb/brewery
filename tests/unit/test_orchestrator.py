@@ -347,15 +347,17 @@ class MockBrew:
         return self.build_ok
 
 
-def _make(cat, dl, tabf, brew, native=None, order=None, cfg=CFG, **kw) -> Orchestrator:
-    """Create an orchestrator with mocks and optional native install tracking.
+def _make(
+    cat, *, dl=None, tabf=None, brew=None, native=None, order=None, cfg=CFG, **kw
+) -> Orchestrator:
+    """Create an orchestrator over mocks, where anything not given succeeds.
 
     Args:
         cat: The formula catalog.
-        dl: The downloader.
-        tabf: The tab fetcher.
-        brew: The brew manager.
-        native: Optional native install tracking.
+        dl: The downloader, a `MockDownloader` by default.
+        tabf: The tab fetcher, a `MockTab` by default.
+        brew: The brew manager, a `MockBrew` by default.
+        native: The native install's result by formula name, a success by default.
         order: Optional list to track installation order.
         cfg: The install config.
         **kw: The rest of the Orchestrator's keywords.
@@ -364,36 +366,41 @@ def _make(cat, dl, tabf, brew, native=None, order=None, cfg=CFG, **kw) -> Orches
         An instance of the orchestrator.
     """
     o = Orchestrator(
-        catalog=cat, downloader=dl, tab_fetcher=tabf, brew=brew, config=cfg, **kw
+        catalog=cat,
+        downloader=dl or MockDownloader(),
+        tab_fetcher=tabf or MockTab(),
+        brew=brew or MockBrew(),
+        config=cfg,
+        **kw,
     )
-    if native is not None:
+    results = native or {}
 
-        def mock_native(
-            name, fr, bottle_path, tab, on_request, aliases, rt_deps, old_keg
-        ) -> _NativeResult:
-            """Mock native installation function.
+    def mock_native(
+        name, fr, bottle_path, tab, on_request, aliases, rt_deps, old_keg
+    ) -> _NativeResult:
+        """Mock native installation function.
 
-            Args:
-                name: The name of the formula.
-                fr: The formula reference.
-                bottle_path: The path to the bottle.
-                tab: The tab for the formula.
-                on_request: Whether the user asked for the formula.
-                aliases: Aliases for the formula.
-                rt_deps: Runtime dependencies for the formula.
-                old_keg: Optional path of the old keg to be removed.
+        Args:
+            name: The name of the formula.
+            fr: The formula reference.
+            bottle_path: The path to the bottle.
+            tab: The tab for the formula.
+            on_request: Whether the user asked for the formula.
+            aliases: Aliases for the formula.
+            rt_deps: Runtime dependencies for the formula.
+            old_keg: Optional path of the old keg to be removed.
 
-            Returns:
-                The result of the native installation.
-            """
-            if order is not None:
-                order.append(name)
+        Returns:
+            The result of the native installation.
+        """
+        if order is not None:
+            order.append(name)
 
-            return native.get(
-                name, _NativeResult(stage=None, dest=Path(f"/opt/hb/Cellar/{name}/1.0"))
-            )
+        return results.get(
+            name, _NativeResult(stage=None, dest=Path(f"/opt/hb/Cellar/{name}/1.0"))
+        )
 
-        o._native_install = mock_native  # ty: ignore[invalid-assignment]
+    o._native_install = mock_native  # ty: ignore[invalid-assignment]
 
     return o
 
@@ -418,7 +425,7 @@ class TestSchedulingOrdering:
         deps = {"app": ["libA", "libB"], "libA": ["libC"], "libB": [], "libC": []}
         cat = MockCatalogPort(_graph(deps), deps)
         order = []
-        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={}, order=order)
+        o = _make(cat, order=order)
         report = await o.install(["app"])
         assert all(v is Outcome.NATIVE for v in report.outcomes.values())
         assert order.index("libC") < order.index("libA") < order.index("app")
@@ -430,7 +437,7 @@ class TestSchedulingOrdering:
         cat = MockCatalogPort(_graph(deps), deps)
         dl = MockDownloader(delays={"big": 0.2, "small": 0.0})
         order = []
-        o = _make(cat, dl, MockTab(), MockBrew(), native={}, order=order)
+        o = _make(cat, dl=dl, order=order)
         await o.install(["big"])
 
         # Small downloads + installs before big's download finishes
@@ -442,7 +449,7 @@ class TestSchedulingOrdering:
         deps = {"app": ["dep"], "dep": []}
         cat = MockCatalogPort(_graph(deps), deps, satisfied={"dep"})
         order = []
-        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={}, order=order)
+        o = _make(cat, order=order)
         report = await o.install(["app"])
         assert "dep" not in report.outcomes
         assert order == ["app"]
@@ -456,7 +463,7 @@ class TestSchedulingOrdering:
         deps = {"app": ["dep"], "dep": [], "user": ["dep"]}
         cat = MockCatalogPort(_graph(deps), deps, satisfied={"dep", "user"})
         order = []
-        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={}, order=order)
+        o = _make(cat, order=order)
         old = {"dep": Path("/hb/Cellar/dep/1.0"), "user": Path("/hb/Cellar/user/1.0")}
         report = await o.install(["app"], old)
 
@@ -468,7 +475,7 @@ class TestSchedulingOrdering:
         """Tests that nothing is done when all dependencies are satisfied."""
         deps = {"x": []}
         cat = MockCatalogPort(_graph(deps), deps, satisfied={"x"})
-        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={})
+        o = _make(cat)
         report = await o.install(["x"])
         assert report.outcomes == {}
 
@@ -480,7 +487,7 @@ class TestFallbackPaths:
         """Tests that download failures fall back to brew install."""
         cat = MockCatalogPort({"x": MockFormula("x")}, {"x": []})
         brew = MockBrew()
-        o = _make(cat, FailingDownloader(), MockTab(), brew, native={})
+        o = _make(cat, dl=FailingDownloader(), brew=brew)
         report = await o.install(["x"])
         assert report.outcomes["x"] is Outcome.BREW_INSTALL
         assert ("install", "x") in brew.calls
@@ -488,8 +495,7 @@ class TestFallbackPaths:
     async def test_missing_tab_falls_back_to_brew_install(self) -> None:
         """Tests that missing tabs fall back to brew install."""
         cat = MockCatalogPort({"x": MockFormula("x")}, {"x": []})
-        brew = MockBrew()
-        o = _make(cat, MockDownloader(), MockTab(fail={"x"}), brew, native={})
+        o = _make(cat, tabf=MockTab(fail={"x"}))
         report = await o.install(["x"])
         assert report.outcomes["x"] is Outcome.BREW_INSTALL
 
@@ -499,9 +505,7 @@ class TestFallbackPaths:
         brew = MockBrew()
         o = _make(
             cat,
-            MockDownloader(),
-            MockTab(),
-            brew,
+            brew=brew,
             native={"x": _NativeResult(stage="install", error="extract boom")},
         )
         report = await o.install(["x"])
@@ -514,9 +518,7 @@ class TestFallbackPaths:
         brew = MockBrew(link_ok=True)
         o = _make(
             cat,
-            MockDownloader(),
-            MockTab(),
-            brew,
+            brew=brew,
             native={
                 "x": _NativeResult(stage="link", dest=Path("/d"), error="conflict")
             },
@@ -530,11 +532,7 @@ class TestFallbackPaths:
         cat = MockCatalogPort({"x": MockFormula("x")}, {"x": []})
         brew = MockBrew(link_ok=False)
         o = _make(
-            cat,
-            MockDownloader(),
-            MockTab(),
-            brew,
-            native={"x": _NativeResult(stage="link", dest=Path("/d"))},
+            cat, brew=brew, native={"x": _NativeResult(stage="link", dest=Path("/d"))}
         )
         report = await o.install(["x"])
         assert report.outcomes["x"] is Outcome.INSTALLED_UNLINKED
@@ -543,7 +541,7 @@ class TestFallbackPaths:
         """Tests that brew install failures are marked as failed."""
         cat = MockCatalogPort({"x": MockFormula("x")}, {"x": []})
         brew = MockBrew(install_ok=False)
-        o = _make(cat, FailingDownloader(), MockTab(), brew, native={})
+        o = _make(cat, dl=FailingDownloader(), brew=brew)
         report = await o.install(["x"])
         assert report.outcomes["x"] is Outcome.FAILED
         assert "x" in report.failed
@@ -557,7 +555,7 @@ class TestFallbackPaths:
         """
         cat = MockCatalogPort({"x": MockFormula("x", has_bottle=False)}, {"x": []})
         brew = MockBrew()
-        o = _make(cat, MockDownloader(), MockTab(), brew, native={})
+        o = _make(cat, brew=brew)
         report = await o.install(["x"])
 
         assert report.outcomes["x"] is Outcome.FAILED
@@ -569,7 +567,7 @@ class TestFallbackPaths:
         """Tests that an unbottled formula's note ends with the config's build hint."""
         cat = MockCatalogPort({"x": MockFormula("x", has_bottle=False)}, {"x": []})
         cfg = dataclasses.replace(CFG, build_hint="build declined")
-        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={}, cfg=cfg)
+        o = _make(cat, cfg=cfg)
         report = await o.install(["x"])
 
         assert report.outcomes["x"] is Outcome.FAILED
@@ -587,7 +585,7 @@ class TestFallbackPaths:
             deps,
         )
         dl = MockDownloader()
-        o = _make(cat, dl, MockTab(), MockBrew(), native={})
+        o = _make(cat, dl=dl)
         report = await o.install(["top"])
 
         assert report.outcomes["nobottle"] is Outcome.FAILED
@@ -603,7 +601,7 @@ class TestFallbackPaths:
             satisfied={"wget"},
         )
         brew = MockBrew()
-        o = _make(cat, MockDownloader(), MockTab(), brew, native={})
+        o = _make(cat, brew=brew)
         report = await o.upgrade(["wget"], {"wget": Path("/hb/Cellar/wget/1.0")})
 
         assert report.outcomes["wget"] is Outcome.FAILED
@@ -616,9 +614,7 @@ class TestFallbackPaths:
         brew = MockBrew(install_ok=False)  # badlib's brew fallback also fails
         o = _make(
             cat,
-            MockDownloader(),
-            MockTab(),
-            brew,
+            brew=brew,
             native={"badlib": _NativeResult(stage="install", error="boom")},
         )
         report = await o.install(["app"])
@@ -626,12 +622,7 @@ class TestFallbackPaths:
         assert report.outcomes["app"] is Outcome.SKIPPED_DEP_FAILED
 
 
-BUILD_CFG = InstallConfig(
-    prefix=Path("/opt/hb"),
-    repository=Path("/opt/hb"),
-    api_path="/api",
-    build_from_source=True,
-)
+BUILD_CFG = dataclasses.replace(CFG, build_from_source=True)
 
 
 def _repo_formula(name: str) -> MockFormula:
@@ -658,9 +649,7 @@ class TestBuildFromSource:
         cat = MockCatalogPort({"x": MockFormula("x", has_bottle=False)}, {"x": []})
         brew = MockBrew(build_ok=ok)
         progress = _RecordingProgress()
-        o = _make(
-            cat, MockDownloader(), MockTab(), brew, {}, cfg=BUILD_CFG, progress=progress
-        )
+        o = _make(cat, brew=brew, cfg=BUILD_CFG, progress=progress)
         report = await o.install(["x"])
 
         assert report.outcomes["x"] is Outcome[want]
@@ -676,7 +665,7 @@ class TestBuildFromSource:
             satisfied={"wget"},
         )
         brew = MockBrew()
-        o = _make(cat, MockDownloader(), MockTab(), brew, {}, cfg=BUILD_CFG)
+        o = _make(cat, brew=brew, cfg=BUILD_CFG)
         report = await o.upgrade(["wget"], {"wget": Path("/hb/Cellar/wget/1.0")})
 
         assert report.outcomes["wget"] is Outcome.BREW_BUILD
@@ -701,7 +690,7 @@ class TestBuildFromSource:
         """
         cat = MockCatalogPort({"x": _repo_formula("x")}, {"x": []})
         brew = MockBrew()
-        o = _make(cat, dl, MockTab(), brew, native, cfg=BUILD_CFG if build else CFG)
+        o = _make(cat, dl=dl, brew=brew, native=native, cfg=BUILD_CFG if build else CFG)
         report = await o.install(["x"])
 
         if build:
@@ -744,14 +733,7 @@ class TestBuildFromSource:
 
         brew = MockBrew(build_gate=poured)
         o = _make(
-            cat,
-            MockDownloader(),
-            MockTab(),
-            brew,
-            {},
-            cfg=BUILD_CFG,
-            install_concurrency=1,
-            progress=Progress(),
+            cat, brew=brew, cfg=BUILD_CFG, install_concurrency=1, progress=Progress()
         )
         report = await asyncio.wait_for(o.install(["slow", "fast"]), timeout=5)
 
@@ -782,15 +764,7 @@ class TestBuildDeps:
     async def test_build_deps_pour_before_the_build(self) -> None:
         """Test that cmake, and zlib it needs, are poured before x starts building."""
         progress = _RecordingProgress()
-        o = _make(
-            _build_cat("x"),
-            MockDownloader(),
-            MockTab(),
-            MockBrew(),
-            {},
-            cfg=BUILD_CFG,
-            progress=progress,
-        )
+        o = _make(_build_cat("x"), cfg=BUILD_CFG, progress=progress)
         report = await o.install(["x"])
 
         assert report.outcomes == {
@@ -810,9 +784,7 @@ class TestBuildDeps:
     )
     async def test_no_build_adds_no_build_deps(self, cfg, unbottled) -> None:
         """Test that a declined build, or a formula that pours, adds nothing."""
-        o = _make(
-            _build_cat(*unbottled), MockDownloader(), MockTab(), MockBrew(), {}, cfg=cfg
-        )
+        o = _make(_build_cat(*unbottled), cfg=cfg)
         report = await o.install(["x"])
 
         assert set(report.outcomes) == {"x"}
@@ -821,15 +793,7 @@ class TestBuildDeps:
         """Test that two builds needing cmake pour it once, then both build."""
         order: list[str] = []
         brew = MockBrew()
-        o = _make(
-            _build_cat("x", "y"),
-            MockDownloader(),
-            MockTab(),
-            brew,
-            {},
-            order,
-            cfg=BUILD_CFG,
-        )
+        o = _make(_build_cat("x", "y"), brew=brew, order=order, cfg=BUILD_CFG)
         report = await o.install(["x", "y"])
 
         assert sorted(order) == ["cmake", "zlib"]
@@ -839,14 +803,7 @@ class TestBuildDeps:
     async def test_an_unbottled_build_dep_builds_first(self) -> None:
         """Test that a build dep with no bottle is built itself, before x."""
         brew = MockBrew()
-        o = _make(
-            _build_cat("x", "cmake"),
-            MockDownloader(),
-            MockTab(),
-            brew,
-            {},
-            cfg=BUILD_CFG,
-        )
+        o = _make(_build_cat("x", "cmake"), brew=brew, cfg=BUILD_CFG)
         report = await o.install(["x"])
 
         assert brew.calls == [
@@ -860,14 +817,7 @@ class TestBuildDeps:
     async def test_a_failed_build_dep_skips_the_build(self) -> None:
         """Test that x isn't built once cmake has failed."""
         brew = MockBrew(build_ok=False)
-        o = _make(
-            _build_cat("x", "cmake"),
-            MockDownloader(),
-            MockTab(),
-            brew,
-            {},
-            cfg=BUILD_CFG,
-        )
+        o = _make(_build_cat("x", "cmake"), brew=brew, cfg=BUILD_CFG)
         report = await o.install(["x"])
 
         assert brew.calls == [("fetch", "cmake"), ("build", "cmake", False)]
@@ -887,7 +837,7 @@ class TestBuildDeps:
         )
         brew = MockBrew()
         cfg = dataclasses.replace(BUILD_CFG, hold=frozenset({"x"}))
-        o = _make(cat, MockDownloader(), MockTab(), brew, {}, cfg=cfg)
+        o = _make(cat, brew=brew, cfg=cfg)
         report = await o.install(["app"])
 
         assert brew.calls == []
@@ -907,7 +857,7 @@ class TestBuildDeps:
             {"cmake": ["x"]},
             build_deps={"x": ["cmake"]},
         )
-        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), {}, cfg=BUILD_CFG)
+        o = _make(cat, cfg=BUILD_CFG)
         report = await o.install(["x"])
 
         assert report.outcomes == {"x": Outcome.BREW_BUILD, "cmake": Outcome.NATIVE}
@@ -922,9 +872,7 @@ class TestSourceFetch:
         cat = MockCatalogPort({"x": MockFormula("x", has_bottle=False)}, {"x": []})
         brew = MockBrew(fetch_ok=ok)
         progress = _RecordingProgress()
-        o = _make(
-            cat, MockDownloader(), MockTab(), brew, {}, cfg=BUILD_CFG, progress=progress
-        )
+        o = _make(cat, brew=brew, cfg=BUILD_CFG, progress=progress)
         report = await o.install(["x"])
 
         assert brew.calls == [("fetch", "x"), ("build", "x", False)]
@@ -963,7 +911,7 @@ class TestSourceFetch:
                 return await super().fetch_source(name)
 
         brew = Brew(build_gate=fetching)
-        o = _make(cat, MockDownloader(), MockTab(), brew, {}, cfg=BUILD_CFG)
+        o = _make(cat, brew=brew, cfg=BUILD_CFG)
         report = await asyncio.wait_for(o.install(["x", "y"]), timeout=5)
 
         assert [c[0] for c in brew.calls] == ["fetch", "build", "fetch", "build"]
@@ -1031,9 +979,7 @@ class TestReport:
         brew = MockBrew(install_ok=False)
         o = _make(
             cat,
-            MockDownloader(),
-            MockTab(),
-            brew,
+            brew=brew,
             native={"badlib": _NativeResult(stage="install", error="extract boom")},
         )
         report = await o.install(["app"])
@@ -1048,9 +994,7 @@ class TestReport:
         cat = MockCatalogPort({"x": MockFormula("x")}, {"x": []})
         o = _make(
             cat,
-            MockDownloader(),
-            MockTab(),
-            MockBrew(),  # install_ok=True: the fallback succeeds
+            brew=MockBrew(),  # install_ok=True: the fallback succeeds
             native={"x": _NativeResult(stage="install", error="relocate boom")},
         )
         report = await o.install(["x"])
@@ -1066,9 +1010,7 @@ class TestReport:
         brew = MockBrew()
         o = _make(
             cat,
-            MockDownloader(),
-            MockTab(),
-            brew,
+            brew=brew,
             native={"x": _NativeResult(stage="lock", error="already locked /Cellar/x")},
         )
         report = await o.install(["x"])
@@ -1092,7 +1034,7 @@ class TestReport:
         """Test that an uncaught exception degrades to FAILED instead of losing the report."""
         deps = {"app": ["lib"], "lib": [], "other": []}
         cat = MockCatalogPort(_graph(deps), deps)
-        o = _make(cat, MockDownloader(), MockTab(), MockBrew(install_ok=False))
+        o = _make(cat, brew=MockBrew(install_ok=False))
 
         def mock_native(
             name, fr, bottle_path, tab, on_request, aliases, rt_deps, old_keg
@@ -1119,7 +1061,7 @@ class TestKegOnlyPostInstall:
     async def test_keg_only_reports_native_keg_only(self) -> None:
         """Tests that keg-only formulas are reported as native keg-only."""
         cat = MockCatalogPort({"ko": MockFormula("ko", keg_only=True)}, {"ko": []})
-        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={})
+        o = _make(cat)
         report = await o.install(["ko"])
         assert report.outcomes["ko"] is Outcome.NATIVE_KEG_ONLY
 
@@ -1127,7 +1069,7 @@ class TestKegOnlyPostInstall:
         """Tests that post-install hooks are invoked."""
         cat = MockCatalogPort({"p": MockFormula("p", post_install=True)}, {"p": []})
         brew = MockBrew()
-        o = _make(cat, MockDownloader(), MockTab(), brew, native={})
+        o = _make(cat, brew=brew)
         await o.install(["p"])
         assert ("postinstall", "p") in brew.calls
 
@@ -1163,13 +1105,7 @@ class TestKegOnlyPostInstall:
         fr = MockFormula("p", post_install=True)
         fr.post_install_steps = [step]
         brew = MockBrew()
-        o = _make(
-            MockCatalogPort({"p": fr}, {"p": []}),
-            MockDownloader(),
-            MockTab(),
-            brew,
-            native={},
-        )
+        o = _make(MockCatalogPort({"p": fr}, {"p": []}), brew=brew)
         report = await o.install(["p"])
 
         assert report.outcomes["p"] is Outcome.NATIVE
@@ -1194,14 +1130,7 @@ class TestLinuxRuntime:
         monkeypatch.setattr(
             orch_mod, "set_up_linux_runtime", lambda _: order.append("setup")
         )
-        o = _make(
-            MockCatalogPort(_graph(deps), deps),
-            MockDownloader(),
-            MockTab(),
-            MockBrew(),
-            native={},
-            order=order,
-        )
+        o = _make(MockCatalogPort(_graph(deps), deps), order=order)
         await o.install(["app"])
 
         assert order == ["setup", "gmp", "gcc", "setup", "app"]
@@ -1219,13 +1148,7 @@ class TestLinuxRuntime:
             raise PermissionError("no")
 
         monkeypatch.setattr(orch_mod, "set_up_linux_runtime", fail)
-        o = _make(
-            MockCatalogPort(_graph({"p": []}), {"p": []}),
-            MockDownloader(),
-            MockTab(),
-            MockBrew(),
-            native={},
-        )
+        o = _make(MockCatalogPort(_graph({"p": []}), {"p": []}))
         report = await o.install(["p"])
 
         assert report.outcomes["p"] is Outcome.NATIVE
@@ -1247,13 +1170,7 @@ class TestLinuxRuntime:
 
         monkeypatch.setattr(orch_mod, "set_up_linux_runtime", fail_second)
         deps = {"gcc": [], "p": []}
-        o = _make(
-            MockCatalogPort(_graph(deps), deps),
-            MockDownloader(),
-            MockTab(),
-            MockBrew(),
-            native={},
-        )
+        o = _make(MockCatalogPort(_graph(deps), deps))
         report = await o.install(["gcc", "p"])
 
         assert report.outcomes == {"gcc": Outcome.FAILED, "p": Outcome.NATIVE}
@@ -1266,7 +1183,7 @@ class TestLinuxRuntime:
             runtime_setups: The recorded set-up calls.
         """
         cat = MockCatalogPort(_graph({"p": []}), {"p": []}, satisfied=["p"])
-        await _make(cat, MockDownloader(), MockTab(), MockBrew()).install(["p"])
+        await _make(cat).install(["p"])
 
         assert runtime_setups == []
 
@@ -1360,7 +1277,7 @@ class TestUpgradeForceGate:
             {"wget": ["openssl"]},
             satisfied={"wget", "openssl"},
         )
-        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={})
+        o = _make(cat)
         report = await o.upgrade(["wget"], {})  # No old keg -> plain forced pour
 
         assert report.outcomes["wget"] is Outcome.NATIVE  # Forced despite satisfied
@@ -1629,7 +1546,7 @@ class TestBottledConfig:
                 config_error="read-only file system",
             )
         }
-        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native=native)
+        o = _make(cat, native=native)
 
         report = await o.install(["pkg"])
 
@@ -1673,7 +1590,7 @@ class TestProgressEvents:
         """Test a single install emits the expected progress events."""
         cat = MockCatalogPort({"x": MockFormula("x")}, {"x": []})
         progress = _RecordingProgress()
-        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={})
+        o = _make(cat)
         o.progress = progress
 
         report = await o.install(["x"])
@@ -1691,7 +1608,7 @@ class TestProgressEvents:
         """Test begin/end not emitted on already-satisfied request."""
         cat = MockCatalogPort({"x": MockFormula("x")}, {"x": []}, satisfied={"x"})
         progress = _RecordingProgress()
-        o = _make(cat, MockDownloader(), MockTab(), MockBrew(), native={})
+        o = _make(cat)
         o.progress = progress
 
         await o.install(["x"])
@@ -1706,7 +1623,7 @@ class TestProgressEvents:
         """
         cat = MockCatalogPort({"x": MockFormula("x")}, {"x": []})
         progress = _RecordingProgress()
-        o = _make(cat, FailingDownloader(), MockTab(), MockBrew(), native={})
+        o = _make(cat, dl=FailingDownloader())
         o.progress = progress
 
         report = await o.install(["x"])
@@ -1754,7 +1671,7 @@ class TestCancellation:
                 return True
 
         cat = MockCatalogPort({"x": MockFormula("x")}, {"x": []})
-        o = _make(cat, FailingDownloader(), MockTab(), BlockingBrew(), native={})
+        o = _make(cat, dl=FailingDownloader(), brew=BlockingBrew())
 
         run = asyncio.create_task(o.install(["x"]))
         await asyncio.wait_for(started.wait(), 1)
@@ -1788,7 +1705,7 @@ class TestCancellation:
 
         cat = MockCatalogPort({"x": MockFormula("x")}, {"x": []})
         progress = _RecordingProgress()
-        o = _make(cat, FailingDownloader(), MockTab(), BlockingBrew(), native={})
+        o = _make(cat, dl=FailingDownloader(), brew=BlockingBrew())
         o.progress = progress
 
         run = asyncio.create_task(o.install(["x"]))
@@ -1816,7 +1733,7 @@ class TestCancellation:
         pouring, release = threading.Event(), threading.Event()
         brew = MockBrew()
         cat = MockCatalogPort({"x": MockFormula("x", post_install=True)}, {"x": []})
-        o = _make(cat, MockDownloader(), MockTab(), brew)
+        o = _make(cat, brew=brew)
 
         def slow_native(*args) -> _NativeResult:
             """Pour once the cancel has landed."""
